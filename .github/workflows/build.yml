@@ -295,6 +295,27 @@ jobs:
         sudo update-ca-certificates
         cp -f /etc/ssl/certs/ca-certificates.crt component/ca/ca-certificates.crt
 
+    - name: Verify easytier runs on the wazero interpreter (no JIT)
+      shell: bash
+      run: |
+        set -euo pipefail
+        # macOS service mode re-signs the core with a hardened runtime that has no
+        # com.apple.security.cs.allow-jit entitlement. A JIT build is SIGKILLed on the
+        # first EasyTier connection (CODESIGNING/Invalid Page), so every wazero runtime
+        # creation in the vendored easytier-go must be the interpreter. The creation
+        # call and its config are on one line in the vendored tree.
+        mapfile -t creates < <(grep -rnE 'wazero\.NewRuntime\(|wazero\.NewRuntimeWithConfig\(' third_party/easytier-go --include='*.go' | grep -v '_test.go')
+        [ "${#creates[@]}" -gt 0 ] || { echo "✗ no wazero runtime creation point found in third_party/easytier-go"; exit 1; }
+        bad=0
+        for line in "${creates[@]}"; do
+          case "$line" in
+            *NewRuntimeConfigInterpreter*) ;;
+            *) echo "✗ non-interpreter wazero runtime: $line"; bad=1 ;;
+          esac
+        done
+        [ "$bad" -eq 0 ]
+        echo "✓ interpreter runtime at all ${#creates[@]} creation point(s)"
+
     - name: Build core
       env:
         GOOS: ${{matrix.jobs.goos}}
