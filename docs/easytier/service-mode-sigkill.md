@@ -160,3 +160,29 @@ What is still worth fixing upstream, independent of that hypothesis:
   outside, which cost this investigation many hours.
 * The core's own log is written through a 64 KB / 500 ms buffered writer, so its
   last lines before a hard kill can be lost even when the core did log them.
+
+## Update 2026-11-30 — regression closed: JIT + hardened runtime; interpreter build is the fix
+
+- **Symptom**: 11 crash reports 16:08–16:16 local time, all with
+  `EXC_BAD_ACCESS` / `SIGKILL (Code Signature Invalid)` / `termination: CODESIGNING/Invalid Page`.
+  The fault PC is always inside an `Untagged [16K] r-x/rwx` page (region start + 0x4d0), i.e. wazero's
+  JIT code. The service log misleadingly says "Killed by OOM killer or admin (SIGKILL)".
+- **What crashed was not the released core**: `/version` was `Prerelease-Alpha`, i.e. a local `go build`
+  without `-X constant.Version=…`. The Prerelease-Alpha release asset and the app-bundled core
+  (`1.10.0-fa.1030`, built from `fa/trunk` at `fa1d63db`, run 40659384650) are interpreter builds:
+  starting the ET instance and reading `vmmap` shows no anonymous executable pages.
+- **Differential proof**: same source (`fa/v1.19.34-fa.0`, `cd9cdf59`), both `codesign --options runtime`,
+  only `newRuntime()`'s config differs. JIT variant: first overlay request ⇒ SIGKILL, crash report matches
+  the service reports field-for-field. Interpreter variant: 6/6 real requests through `et-lan` returned 403,
+  process alive, no new crashers.
+- **Fix in service**: installed the released `1.10.0-fa.1030` (CVR's alpha core upgrade). Service-mode real
+  `et-lan` traffic 6/6 returned 403, core pid stayed constant, `.ips` count stayed 11, restart counter stayed 10.
+- **Regression guard**: `.github/workflows/build.yml` now refuses to build unless every wazero runtime
+  creation point in `third_party/easytier-go` is `NewRuntimeConfigInterpreter` (negative control verified).
+  Pushed to `fa/trunk` (`be4a74a8`), `fa/v1.19.33-fa.0` (`7fc97031`), `fa/v1.19.34-fa.0` (`edc9df59`).
+  `et-apply`'s `core-upgrade` was also broken (fetch helpers removed in `55d4690d`); fixed in `9d3ee8f1`,
+  still needs one manual `sudo deploy-et-apply.sh` + `core-upgrade` run to write the pin.
+- **Correction to the 2026-10-02 note above**: "not reproducible after reinstalling the service" was a false
+  negative — that run used an interpreter build. With a JIT build the kill reproduces 100% on the first
+  overlay connection.
+- Full evidence/readings/commands: `docs/workspace/reports/2026-11-30-core.md`.
