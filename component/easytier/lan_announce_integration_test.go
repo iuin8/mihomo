@@ -4,6 +4,7 @@
 // 写进仓库，全部由环境变量提供：
 //
 //	EASYTIER_IT_SECRET     overlay network secret
+//	EASYTIER_IT_NETWORK    overlay network name (default example-overlay)
 //	EASYTIER_IT_PEER       rendezvous peer URI (e.g. tcp://host:11010)
 //	EASYTIER_IT_REAL_CIDR  真实 LAN 前缀（长度 >= 16）
 //	EASYTIER_IT_IP_A       出口节点 overlay IPv4/24
@@ -29,6 +30,10 @@ import (
 
 func TestLANAnnounceIntegration(t *testing.T) {
 	secret := os.Getenv("EASYTIER_IT_SECRET")
+	network := os.Getenv("EASYTIER_IT_NETWORK")
+	if network == "" {
+		network = "example-overlay"
+	}
 	peer := os.Getenv("EASYTIER_IT_PEER")
 	realCIDR := os.Getenv("EASYTIER_IT_REAL_CIDR")
 	ipA := os.Getenv("EASYTIER_IT_IP_A")
@@ -51,7 +56,7 @@ func TestLANAnnounceIntegration(t *testing.T) {
 		t.Fatalf("host A: %v", err)
 	}
 	defer hostA.Close(context.Background())
-	instA, err := hostA.CreateInstanceTOML(ctx, "it-announce-exit", "", integrationTOML("it-announce-exit", "it-exit", ipA, secret, peer))
+	instA, err := hostA.CreateInstanceTOML(ctx, "it-announce-exit", "", integrationTOML(network, "it-announce-exit", "it-exit", ipA, secret, peer))
 	if err != nil {
 		t.Fatalf("instance A: %v", err)
 	}
@@ -68,7 +73,7 @@ func TestLANAnnounceIntegration(t *testing.T) {
 		t.Fatalf("host B: %v", err)
 	}
 	defer hostB.Close(context.Background())
-	instB, err := hostB.CreateInstanceTOML(ctx, "it-announce-peer", "", integrationTOML("it-announce-peer", "it-peer", ipB, secret, peer))
+	instB, err := hostB.CreateInstanceTOML(ctx, "it-announce-peer", "", integrationTOML(network, "it-announce-peer", "it-peer", ipB, secret, peer))
 	if err != nil {
 		t.Fatalf("instance B: %v", err)
 	}
@@ -97,7 +102,7 @@ func TestLANAnnounceIntegration(t *testing.T) {
 	}
 }
 
-func integrationTOML(name, hostname, ipv4, secret, peer string) string {
+func integrationTOML(network, name, hostname, ipv4, secret, peer string) string {
 	return fmt.Sprintf(`instance_name = %q
 hostname = %q
 ipv4 = %q
@@ -105,7 +110,7 @@ listeners = []
 stun_servers_v6 = []
 
 [network_identity]
-network_name = "private-overlay"
+network_name = %q
 network_secret = %q
 
 [[peer]]
@@ -114,5 +119,5 @@ uri = %q
 [flags]
 no_tun = true
 bind_device = false
-`, name, hostname, ipv4, secret, peer)
+`, network, name, hostname, ipv4, secret, peer)
 }

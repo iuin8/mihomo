@@ -185,7 +185,7 @@ proxies:
   - name: et-fa
     type: easytier
     # …network/peers/ipv4 照旧…
-    tun: false                      # v1 推荐；spike 证明 no_tun 即可
+    tun: true                       # 出口路径不依赖 TUN（spike 证明 no_tun 即可）；v1 本机保留 true（少变量），是否保留是部署选择
     proxy-networks-auto: true
     proxy-networks-auto-mapped: "10.146.0.0/16"   # 保留基前缀，/16
     # 可选：proxy-networks-auto-interface / -interval(30s) / -min-prefix(16) / -exclude([]CIDR)
