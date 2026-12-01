@@ -8,7 +8,7 @@
 // 设备参数沿用 easytier-go 官方范例 examples/tun：宿主建设备、AutoRoute=false（绝不抢默认路由）、MTU 1380。
 //
 // 路由分两半（2026-10-09 实测 ✓）：
-//   - 回程：Linux 内核会因接口配了地址自动派生网段路由，macOS **不会** —— 必须由 tun_route.go 自己装；
+//   - 回程：两端都必须由 tun_route.go 显式装（Linux 用 /32 + metric 避免 proto kernel 漂移；macOS takeover）；
 //   - 出向（tun-routes）：**两侧内核都不会派生**（那些前缀不在接口网段里）⇒ 同样必须自己装
 //     （ensurePinnedRoute）。`Inet4RouteAddress` 在这里**不解决问题**：它只在 Linux 的
 //     auto-route/redirect 规则里被消费，而本 fork 用 AutoRoute=false，所以两条路都不走。
@@ -58,9 +58,11 @@ type packetDevice interface {
 
 // TunDeviceOptions 描述宿主 TUN 设备。
 type TunDeviceOptions struct {
-	Prefix netip.Prefix   // 设备地址（overlay IPv4 前缀）
-	MTU    int            // 0 表示使用 defaultTunMTU
-	Routes []netip.Prefix // pin 进这块设备的前缀（可为空）
+	Prefix    netip.Prefix   // 设备地址（overlay IPv4 前缀）
+	MTU       int            // 0 表示使用 defaultTunMTU
+	Routes    []netip.Prefix // pin 进这块设备的前缀（可为空）
+	Metric    int            // Linux overlay/pinned route metric；0 = 按 overlay IP 派生
+	MetricSet bool           // 用户显式配置了 metric（darwin 记录 warn）
 }
 
 // CreateTunDevice 创建 TUN 设备。需要 root 或 CAP_NET_ADMIN；失败时返回可读错误。
@@ -94,13 +96,13 @@ func CreateTunDevice(options TunDeviceOptions) (packetDevice, error) {
 
 // runTunBridge 双向搬运裸 IP 包，直到 ctx 取消或任一侧出错。
 // ctx 取消时会关闭设备（TUN 的 Read 没有 ctx 参数，只能靠关闭唤醒）。
-func runTunBridge(parent context.Context, device packetDevice, plane packetPlane, local netip.Prefix, pinned []netip.Prefix) error {
+func runTunBridge(parent context.Context, device packetDevice, plane packetPlane, local netip.Prefix, pinned []netip.Prefix, metric int) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 
 	// FORK(easytier-tun): 保留这条网段路由 —— **"本机内核 → overlay 对端"那条路仍然需要它** ✓
 	// （2026-10-13 验证：删掉它并不能修好 macOS 的本地交付 ✗，所以没有任何理由去掉 ✗✓）。
-	if cleanup, err := ensureOverlayRoute(local, local.Addr()); err != nil {
+	if cleanup, err := ensureOverlayRoute(local, local.Addr(), metric); err != nil {
 		// 装不上不阻断：Linux 不需要它，darwin 上缺了它只影响"内核发往 overlay 对端"的包。
 		log.Warnln("[EasyTier] overlay return route not installed: %v", err)
 	} else {
@@ -110,7 +112,7 @@ func runTunBridge(parent context.Context, device packetDevice, plane packetPlane
 	// Inet4RouteAddress，而那个字段在 AutoRoute=false 下没有任何消费者 ⇒ 等于没配（实测踩到）。
 	// 空列表时这里一次都不循环，行为与以前完全一致。
 	for _, prefix := range pinned {
-		cleanup, err := ensurePinnedRoute(prefix, local.Addr())
+		cleanup, err := ensurePinnedRoute(prefix, local.Addr(), metric)
 		if err != nil {
 			// 装不上不阻断：packetPlane 的双向搬运仍然工作，只是该前缀不会走这块设备。
 			log.Warnln("[EasyTier] pinned route %s not installed: %v", prefix, err)
@@ -181,7 +183,10 @@ type ingressSink struct {
 // 对端网段的路由由 ensureOverlayRoute 自己装 ✓（darwin 本来就装 ✓，见 tun_route.go 的说明 ✓）。
 // 其它平台保持原前缀 ✓：Linux 依赖内核从接口地址派生网段路由 ✓（实测可用 ✓，别动它 ✗）。
 func tunAddressPrefix(prefix netip.Prefix) netip.Prefix {
-	if runtime.GOOS == "darwin" && prefix.IsValid() && prefix.Addr().Is4() {
+	if prefix.IsValid() && prefix.Addr().Is4() {
+		// /32 on both platforms: never let the kernel derive a proto-kernel
+		// subnet route (Linux metric 0 would beat every explicit metric), and
+		// keep the address local-delivery semantics identical to macOS.
 		return netip.PrefixFrom(prefix.Addr(), 32)
 	}
 	return prefix
@@ -392,6 +397,16 @@ type TunBridge struct {
 
 // StartTunBridge 创建设备并启动双向搬运；调用方收尾时必须调用 Close。
 func StartTunBridge(parent context.Context, options TunDeviceOptions, plane packetPlane) (*TunBridge, error) {
+	if options.Metric == 0 {
+		metric, err := ResolveTunRouteMetric(0, options.Prefix)
+		if err != nil {
+			return nil, err
+		}
+		options.Metric = metric
+	}
+	if runtime.GOOS == "darwin" && options.MetricSet {
+		log.Warnln("[EasyTier] tun-route-metric is Linux-only; darwin keeps route takeover semantics")
+	}
 	device, err := CreateTunDevice(options)
 	if err != nil {
 		return nil, err
@@ -400,7 +415,7 @@ func StartTunBridge(parent context.Context, options TunDeviceOptions, plane pack
 	bridge := &TunBridge{device: device, cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(bridge.done)
-		if err := runTunBridge(ctx, device, plane, options.Prefix, options.Routes); err != nil {
+		if err := runTunBridge(ctx, device, plane, options.Prefix, options.Routes, options.Metric); err != nil {
 			// FORK(easytier-tun): 桥停了就是 overlay 通路断了 —— 这条以前没有任何日志。
 			log.Warnln("[EasyTier] TUN bridge stopped: %v", err)
 		}

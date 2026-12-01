@@ -95,6 +95,11 @@ func NewEasyTier(option EasyTierOption) (*EasyTier, error) {
 		if tunRoutes, err = easytier.TunRoutes(option.TunRoutes); err != nil {
 			return nil, err
 		}
+		if _, err = easytier.ResolveTunRouteMetric(option.TunRouteMetric, tunPrefix); err != nil {
+			return nil, err
+		}
+	} else if option.TunRouteMetric != 0 {
+		return nil, fmt.Errorf("easytier: tun-route-metric requires tun: true")
 	} else if strings.TrimSpace(option.IPv4) != "" {
 		// FORK(easytier-tun): 不开宿主 TUN 也要知道本节点网段 —— 出向分流（把发往 overlay
 		// 对端的回包交回 guest，见 component/easytier/tun_egress.go）靠它判断归属。
@@ -374,10 +379,16 @@ func (e *EasyTier) init() error {
 	}
 	// FORK(easytier-tun): 接上宿主 TUN 设备与实例包面（需要 root / CAP_NET_ADMIN）
 	if e.option.Tun {
+		tunMetric, err := easytier.ResolveTunRouteMetric(e.option.TunRouteMetric, e.tunPrefix)
+		if err != nil {
+			return err
+		}
 		bridge, err := easytier.StartTunBridge(e.ctx, easytier.TunDeviceOptions{
-			Prefix: e.tunPrefix,
-			MTU:    e.option.MTU,
-			Routes: e.tunRoutes,
+			Prefix:    e.tunPrefix,
+			MTU:       e.option.MTU,
+			Routes:    e.tunRoutes,
+			Metric:    tunMetric,
+			MetricSet: e.option.TunRouteMetric != 0,
 		}, instance)
 		if err != nil {
 			return err

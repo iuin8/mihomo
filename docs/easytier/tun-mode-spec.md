@@ -24,7 +24,7 @@ mihomo 内嵌的 EasyTier 核（WASI）**永远强制 `no_tun = true`**（`compo
 
 **In scope（v1）**
 - `tun` 开关：建立宿主 TUN + 双向包面桥接 + 生命周期管理。
-- `tun-routes`：静态前缀列表 → `Inet4RouteAddress`（哪些网段 pin 进这块 TUN）。
+- `tun-routes`：静态前缀列表 → 本 fork 的 `ensurePinnedRoute` 显式安装（Linux 带 metric，darwin takeover）。
 - `no_tun` 条件化：`tun: true` 时不再强制 `no_tun = true`，改为显式 `no_tun = false`。
 - 单测（不依赖特权）+ 实验室 E2E 验收。
 
@@ -43,6 +43,7 @@ mihomo 内嵌的 EasyTier 核（WASI）**永远强制 `no_tun = true`**（`compo
 | --- | --- | --- | --- |
 | `tun` | bool | `false` | 建立宿主 TUN 设备并接上包面。`false` 时行为与今天**完全一致**（回归红线）。 |
 | `tun-routes` | []CIDR | 空 | pin 进这块 TUN 的前缀列表，例如 `["10.0.0.0/24"]`。空表示不装任何路由（家侧网关场景无需路由）。 |
+| `tun-route-metric` | int | auto（Linux: `1000+overlay IPv4 末字节`） | Linux 上本实例 overlay/pinned 路由的 metric；显式正整数覆盖 auto，0/省略=auto。darwin 无 metric 语义，仅显式设置时 warn，行为保持 takeover。 |
 
 复用既有选项：`ipv4`（TUN 设备地址，**`tun: true` 时必填**）、`mtu`（设备 MTU，默认 1380）。
 
@@ -60,12 +61,12 @@ mihomo 内嵌的 EasyTier 核（WASI）**永远强制 `no_tun = true`**（`compo
 | 参数 | 值 | 依据 |
 | --- | --- | --- |
 | `Name` | `sing-tun` 自动命名（前缀 `easytier`），避免与 mihomo 自己的 TUN 撞名 | `listener/sing_tun/tun_name_*.go` 同类做法 |
-| `Inet4Address` | `[ipv4]`，**保留主机位**（`10.144.0.2/24`） | 官方范例 `examples/tun`；掩码成网络地址会装错接口地址（E2E 实测踩到并修正） |
+| `Inet4Address` | `[ipv4]` 的主机地址 + **/32**（Linux 与 darwin 一致） | Linux 若配 /24 会派生 proto kernel metric 0 路由，压过同机其他实例的显式 metric；/32 后由本 fork 显式装网段路由。 |
 | `MTU` | `mtu`（默认 1380） | 官方范例 `tunMTU = 1380` |
 | `AutoRoute` | `false` | 官方范例；绝不抢默认路由 |
 | `StrictRoute` | `false` | 同上 |
 | `GSO` | `false` | 官方范例 |
-| `Inet4RouteAddress` | `tun-routes` | sing-tun 负责安装，不手写 `route add` |
+| `Inet4RouteAddress` | `tun-routes` | AutoRoute=false 时无消费者，**不依赖**；由 `ensurePinnedRoute` 显式安装 |
 | `InterfaceMonitor` | v1 用 no-op stub（与官方范例一致）；后续如需接口变化维护，复用 `tun.NewDefaultInterfaceMonitor` | YAGNI |
 
 ### 3.4 生命周期与错误
@@ -94,7 +95,7 @@ mihomo 内嵌的 EasyTier 核（WASI）**永远强制 `no_tun = true`**（`compo
 
 | 能力 | 来源 |
 | --- | --- |
-| 路由安装 | `tun.Options.Inet4RouteAddress`（sing-tun） |
+| 路由安装 | `ensureOverlayRoute`/`ensurePinnedRoute`（本 fork，Linux metric + darwin takeover） |
 | 设备创建 | `tun.New`（sing-tun，已是依赖） |
 | 包面 | `corehost.Instance.SendPacket/ReceivePacket` |
 | 命名 | `listener/sing_tun/tun_name_*.go` 同类做法 |

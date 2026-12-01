@@ -1,7 +1,7 @@
 // FORK(easytier-tun): 让"回给 overlay 对端的包"能进隧道（macOS 必需的回程路由）。
 //
-// 为什么必须自己装：Linux 内核在给接口配上地址时会自动派生 `proto kernel` 的网段路由，
-// 所以那里的内核转发与回程都不需要额外动作；**macOS 不派生** ——
+// Linux 现在也用 /32 设备地址并自己装带 metric 的路由（避免同机多实例的 proto kernel 漂移）；
+// macOS 不派生，必须自己装 ——
 // 而 sing-tun 的 Inet4RouteAddress 在 darwin **没有任何消费者**（它只被 Linux 的 auto-route 规则
 // 与 redirect 规则读取），所以指望它装路由是错的。
 //
@@ -19,6 +19,7 @@ import (
 	"net/netip"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -88,9 +89,9 @@ func takeOverDarwinRoute(network, name string) error {
 
 // ensureOverlayRoute 在 darwin 上把 overlay 网段 pin 到设备所在接口，返回清理函数。
 // 其他平台（Linux 自动派生）不做任何事，也不应干预内核的路由管理。
-func ensureOverlayRoute(prefix netip.Prefix, address netip.Addr) (func(), error) {
+func ensureOverlayRoute(prefix netip.Prefix, address netip.Addr, metric int) (func(), error) {
 	noop := func() {}
-	if runtime.GOOS != "darwin" || !prefix.IsValid() || !address.IsValid() {
+	if !prefix.IsValid() || !address.IsValid() {
 		return noop, nil
 	}
 	name, err := findInterfaceByAddress(address)
@@ -98,6 +99,24 @@ func ensureOverlayRoute(prefix netip.Prefix, address netip.Addr) (func(), error)
 		return noop, err
 	}
 	network := prefix.Masked().String()
+	if runtime.GOOS == "linux" {
+		if metric <= 0 {
+			return noop, nil
+		}
+		args := []string{"ip", "route", "replace", network, "dev", name, "metric", strconv.Itoa(metric)}
+		if output, err := routeRunner(args...); err != nil {
+			return noop, fmt.Errorf("easytier: add overlay route %s via %s metric %d: %w (%s)", network, name, metric, err, output)
+		}
+		log.Infoln("[EasyTier] overlay route %s installed on %s metric %d (return path for overlay peers)", network, name, metric)
+		return func() {
+			if output, err := routeRunner("ip", "route", "del", network, "dev", name, "metric", strconv.Itoa(metric)); err != nil {
+				log.Debugln("[EasyTier] remove overlay route %s via %s metric %d failed: %v (%s)", network, name, metric, err, output)
+			}
+		}, nil
+	}
+	if runtime.GOOS != "darwin" {
+		return noop, nil
+	}
 	if err := takeOverDarwinRoute(network, name); err != nil {
 		return noop, fmt.Errorf("easytier: add overlay route %s via %s: %w", network, name, err)
 	}
@@ -114,7 +133,7 @@ func ensureOverlayRoute(prefix netip.Prefix, address netip.Addr) (func(), error)
 // 为什么不能只靠 sing-tun 的 Inet4RouteAddress：那个字段只在 Linux 的 auto-route / redirect
 // 规则里被消费，而本 fork 用 AutoRoute=false（绝不抢默认路由），所以两条路都不走 ⇒ 字段等于没设。
 // 而 tun-routes 的语义是"这些前缀的包必须从这块设备出去"，两侧内核都不会自己派生（它们不在接口网段里）。
-func ensurePinnedRoute(prefix netip.Prefix, address netip.Addr) (func(), error) {
+func ensurePinnedRoute(prefix netip.Prefix, address netip.Addr, metric int) (func(), error) {
 	noop := func() {}
 	if !prefix.IsValid() || !address.IsValid() {
 		return noop, nil
@@ -127,11 +146,15 @@ func ensurePinnedRoute(prefix netip.Prefix, address netip.Addr) (func(), error) 
 	var del []string
 	switch runtime.GOOS {
 	case "linux":
-		// replace:幂等，设备重建/重启后不会因"已存在"而失败。
-		if output, err := routeRunner("ip", "route", "replace", network, "dev", name); err != nil {
-			return noop, fmt.Errorf("easytier: pin route %s via %s: %w (%s)", network, name, err, output)
+		if metric <= 0 {
+			return noop, nil
 		}
-		del = []string{"ip", "route", "del", network, "dev", name}
+		// replace:幂等，设备重建/重启后不会因"已存在"而失败；metric 让同机多实例
+		// 对同一前缀的 pin 也能确定优先，而不是按插入顺序。
+		if output, err := routeRunner("ip", "route", "replace", network, "dev", name, "metric", strconv.Itoa(metric)); err != nil {
+			return noop, fmt.Errorf("easytier: pin route %s via %s metric %d: %w (%s)", network, name, metric, err, output)
+		}
+		del = []string{"ip", "route", "del", network, "dev", name, "metric", strconv.Itoa(metric)}
 	case "darwin":
 		// 同 ensureOverlayRoute:已有路由如果指着别的接口，必须夺回来（否则 pin 形同虚设 ✗）。
 		if err := takeOverDarwinRoute(network, name); err != nil {

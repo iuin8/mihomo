@@ -64,6 +64,9 @@ type EasyTierOption struct {
 	// FORK(easytier-tun): 宿主 TUN 模式；tun-routes 为 pin 进该设备的前缀列表。
 	Tun       bool     `proxy:"tun,omitempty"`
 	TunRoutes []string `proxy:"tun-routes,omitempty"`
+	// FORK(easytier-tun-route): 本实例 overlay 路由的 Linux metric；未配置时按 overlay IP
+	// 末字节派生（1000+末字节），保证同机多实例确定优先，不随启动顺序漂移。
+	TunRouteMetric int `proxy:"tun-route-metric,omitempty"`
 	// FORK(easytier-prewarm): 服务端角色（如家里那台网关）不会有任何流量把这个出站当代理用，
 	// 懒启动因此永远不会发生 —— 实例不启动、TUN 不创建，客户端根本连不进来。
 	// 置 true 表示"构造完就把它起起来"。实现上只调用一次上游的 ensureStarted()，

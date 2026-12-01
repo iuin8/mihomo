@@ -19,28 +19,72 @@ func TestInterfaceByAddress(t *testing.T) {
 	}
 }
 
-// 契约：非 darwin 不动内核路由表（Linux 自己派生）；darwin 上地址还没配上时必须报错而不是静默装错。
+// 契约：Linux 用显式 metric 装 overlay 路由（不再依赖 proto kernel）；两侧地址没配上都必须报错。
 func TestEnsureOverlayRoute(t *testing.T) {
 	original := overlayRouteAddressWait
 	overlayRouteAddressWait = 50 * time.Millisecond
 	t.Cleanup(func() { overlayRouteAddressWait = original })
 
-	cleanup, err := ensureOverlayRoute(netip.MustParsePrefix("10.144.0.0/24"), netip.MustParseAddr("203.0.113.7"))
-	if runtime.GOOS == "darwin" {
-		if err == nil {
-			cleanup()
-			t.Fatal("darwin must report an error when no interface holds the address")
-		}
-	} else if err != nil {
-		t.Fatalf("non-darwin must be a no-op, got %v", err)
+	if cleanup, err := ensureOverlayRoute(netip.Prefix{}, netip.Addr{}, 1001); err != nil || cleanup == nil {
+		t.Fatalf("invalid prefix must be a no-op, got cleanup=%v err=%v", cleanup != nil, err)
 	}
 
-	if runtime.GOOS != "darwin" {
-		cleanup, err := ensureOverlayRoute(netip.Prefix{}, netip.Addr{})
-		if err != nil {
-			t.Fatalf("invalid prefix must be a no-op: %v", err)
+	if _, err := ensureOverlayRoute(netip.MustParsePrefix("10.250.99.0/24"), netip.MustParseAddr("203.0.113.7"), 1001); err == nil {
+		t.Fatal("must report an error when no interface holds the address")
+	}
+
+	if runtime.GOOS != "linux" {
+		return
+	}
+	var calls []string
+	previous := routeRunner
+	t.Cleanup(func() { routeRunner = previous })
+	routeRunner = func(args ...string) ([]byte, error) {
+		calls = append(calls, strings.Join(args, " "))
+		return nil, nil
+	}
+	cleanup, err := ensureOverlayRoute(netip.MustParsePrefix("10.250.99.0/24"), netip.MustParseAddr("127.0.0.1"), 1001)
+	if err != nil {
+		t.Fatalf("ensureOverlayRoute: %v", err)
+	}
+	cleanup()
+	if len(calls) != 2 || !strings.Contains(calls[0], "ip route replace 10.250.99.0/24 dev lo metric 1001") ||
+		!strings.Contains(calls[1], "ip route del 10.250.99.0/24 dev lo metric 1001") {
+		t.Fatalf("unexpected route commands: %v", calls)
+	}
+}
+
+func TestTunAddressPrefixIsHostRoute(t *testing.T) {
+	for _, raw := range []string{"10.144.0.1/24", "192.168.4.10/22"} {
+		prefix := tunAddressPrefix(netip.MustParsePrefix(raw))
+		if prefix.Bits() != 32 || prefix.Addr() != netip.MustParsePrefix(raw).Addr() {
+			t.Fatalf("tunAddressPrefix(%s) = %s, want /32", raw, prefix)
 		}
-		cleanup()
+	}
+	if got := tunAddressPrefix(netip.MustParsePrefix("2001:db8::1/64")); got.Bits() != 64 {
+		t.Fatalf("IPv6 prefix must be unchanged, got %s", got)
+	}
+}
+
+func TestResolveTunRouteMetric(t *testing.T) {
+	prefix := netip.MustParsePrefix("10.250.99.2/24")
+	metric, err := ResolveTunRouteMetric(0, prefix)
+	if err != nil || metric != DefaultTunRouteMetricBase+2 {
+		t.Fatalf("auto metric = %d, %v", metric, err)
+	}
+	explicit := 42
+	metric, err = ResolveTunRouteMetric(explicit, prefix)
+	if err != nil || metric != 42 {
+		t.Fatalf("explicit metric = %d, %v", metric, err)
+	}
+	if metric, err := ResolveTunRouteMetric(0, prefix); err != nil || metric != DefaultTunRouteMetricBase+2 {
+		t.Fatalf("zero metric must select auto, got %d, %v", metric, err)
+	}
+	if _, err := ResolveTunRouteMetric(65536, prefix); err == nil {
+		t.Fatal("oversized metric must be rejected")
+	}
+	if _, err := ResolveTunRouteMetric(0, netip.Prefix{}); err == nil {
+		t.Fatal("invalid prefix must be rejected")
 	}
 }
 
@@ -57,13 +101,32 @@ func TestEnsurePinnedRoute(t *testing.T) {
 	}
 
 	// 未分配的地址 ⇒ 找不到接口 ⇒ 必须报错，而不是返回一个什么都不做的 cleanup。
-	if _, err := ensurePinnedRoute(netip.MustParsePrefix("1.1.1.1/32"), netip.MustParseAddr("203.0.113.7")); err == nil {
+	if _, err := ensurePinnedRoute(netip.MustParsePrefix("1.1.1.1/32"), netip.MustParseAddr("203.0.113.7"), 1001); err == nil {
 		t.Fatal("must report an error when no interface holds the address")
 	}
 
 	// 无效前缀/地址 ⇒ 明确 no-op（不改内核路由表）。
-	if cleanup, err := ensurePinnedRoute(netip.Prefix{}, netip.MustParseAddr("127.0.0.1")); err != nil || cleanup == nil {
+	if cleanup, err := ensurePinnedRoute(netip.Prefix{}, netip.MustParseAddr("127.0.0.1"), 1001); err != nil || cleanup == nil {
 		t.Fatalf("invalid prefix must be a no-op, got cleanup=%v err=%v", cleanup != nil, err)
+	}
+
+	if runtime.GOOS == "linux" {
+		var calls []string
+		previous := routeRunner
+		t.Cleanup(func() { routeRunner = previous })
+		routeRunner = func(args ...string) ([]byte, error) {
+			calls = append(calls, strings.Join(args, " "))
+			return nil, nil
+		}
+		cleanup, err := ensurePinnedRoute(netip.MustParsePrefix("198.19.0.0/16"), netip.MustParseAddr("127.0.0.1"), 1001)
+		if err != nil {
+			t.Fatalf("ensurePinnedRoute: %v", err)
+		}
+		cleanup()
+		if len(calls) != 2 || !strings.Contains(calls[0], "ip route replace 198.19.0.0/16 dev lo metric 1001") ||
+			!strings.Contains(calls[1], "ip route del 198.19.0.0/16 dev lo metric 1001") {
+			t.Fatalf("unexpected pinned route commands: %v", calls)
+		}
 	}
 }
 
@@ -97,7 +160,7 @@ func recordRunner(t *testing.T, getOutput string, getErr error, failAdd bool) *[
 func TestTakeOverDarwinRouteTakesOverFromAnotherInterface(t *testing.T) {
 	calls := recordRunner(t, "   route to: 10.144.0.0\ninterface: utun1025\n", nil, false)
 
-	if err := takeOverDarwinRoute("10.144.0.0/24", "utun1026"); err != nil {
+	if err := takeOverDarwinRoute("10.250.99.0/24", "utun1026"); err != nil {
 		t.Fatalf("takeOverDarwinRoute: %v", err)
 	}
 	if len(*calls) != 3 ||
@@ -113,7 +176,7 @@ func TestTakeOverDarwinRouteTakesOverFromAnotherInterface(t *testing.T) {
 func TestTakeOverDarwinRouteIsIdempotent(t *testing.T) {
 	calls := recordRunner(t, "interface: utun1026\n", nil, false)
 
-	if err := takeOverDarwinRoute("10.144.0.0/24", "utun1026"); err != nil {
+	if err := takeOverDarwinRoute("10.250.99.0/24", "utun1026"); err != nil {
 		t.Fatalf("takeOverDarwinRoute: %v", err)
 	}
 	if len(*calls) != 1 || !strings.Contains((*calls)[0], "get") {
@@ -125,7 +188,7 @@ func TestTakeOverDarwinRouteIsIdempotent(t *testing.T) {
 func TestTakeOverDarwinRouteAddsWhenAbsent(t *testing.T) {
 	calls := recordRunner(t, "", errors.New("exit status 1"), false)
 
-	if err := takeOverDarwinRoute("10.144.0.0/24", "utun1026"); err != nil {
+	if err := takeOverDarwinRoute("10.250.99.0/24", "utun1026"); err != nil {
 		t.Fatalf("takeOverDarwinRoute: %v", err)
 	}
 	if len(*calls) != 2 || !strings.Contains((*calls)[0], "get") || !strings.Contains((*calls)[1], "add") {
@@ -137,7 +200,7 @@ func TestTakeOverDarwinRouteAddsWhenAbsent(t *testing.T) {
 func TestTakeOverDarwinRouteReportsAddFailure(t *testing.T) {
 	recordRunner(t, "", errors.New("exit status 1"), true)
 
-	if err := takeOverDarwinRoute("10.144.0.0/24", "utun1026"); err == nil {
+	if err := takeOverDarwinRoute("10.250.99.0/24", "utun1026"); err == nil {
 		t.Fatal("期望返回错误，实际 nil")
 	}
 }
@@ -146,7 +209,7 @@ func TestTakeOverDarwinRouteReportsAddFailure(t *testing.T) {
 func TestRouteInterfaceForParses(t *testing.T) {
 	recordRunner(t, "   route to: 10.144.0.0\n  destination: 10.144.0.0\n    interface: utun1025\n", nil, false)
 
-	name, ok := routeInterfaceFor("10.144.0.0/24")
+	name, ok := routeInterfaceFor("10.250.99.0/24")
 	if !ok || name != "utun1025" {
 		t.Fatalf("期望 utun1025/true，实际 %q/%v", name, ok)
 	}
@@ -178,7 +241,7 @@ func recordRunnerFailingAddFor(t *testing.T, getOutput string, failInterface str
 func TestTakeOverDarwinRouteDoesNotRestoreOnFailure(t *testing.T) {
 	calls := recordRunnerFailingAddFor(t, "interface: utun1025\n", "utun1026")
 
-	err := takeOverDarwinRoute("10.144.0.0/24", "utun1026")
+	err := takeOverDarwinRoute("10.250.99.0/24", "utun1026")
 	if err == nil {
 		t.Fatal("夺回失败必须回报错误给调用方（它据此记 Warn）")
 	}
