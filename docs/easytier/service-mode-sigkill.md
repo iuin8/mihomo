@@ -185,4 +185,4 @@ What is still worth fixing upstream, independent of that hypothesis:
 - **Correction to the 2026-10-02 note above**: "not reproducible after reinstalling the service" was a false
   negative — that run used an interpreter build. With a JIT build the kill reproduces 100% on the first
   overlay connection.
-- Full evidence/readings/commands: `docs/workspace/reports/2026-11-30-core.md`.
+- Full evidence/readings/commands: `internal private-workspace reports`.

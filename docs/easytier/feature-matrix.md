@@ -174,6 +174,30 @@ sniffer:                           # 最小集；见下方 A/B
 **验收入口**：用 `et-config apply` 的 **mixed-port 探针**（`probes.conf`）；
 `et-net-mode check easytier` 的第三探针走 **DIRECT**，办公网出口故障时仍 ✗ —— 不要拿它当本变更的通过判据。
 
+## 二·补四、客户端 LAN 自动 mapped 公告（2026-12-01，客户端出口）
+
+目的：客户端换 LAN 时自动检测真实前缀，以**等长 mapped 前缀**公告到保留的 `10.146.0.0/16`；
+家侧只需一条静态规则 `IP-CIDR,10.146.0.0/16,et-mac,no-resolve` 即可路由回客户端出口，无逐站点手工。
+SDD：`fork-internal design doc`；实现读数：`internal private-workspace report`。
+
+```yaml
+proxies:
+  - name: et-fa
+    type: easytier
+    # …network/peers/ipv4 照旧…
+    tun: false                      # v1 推荐；spike 证明 no_tun 即可
+    proxy-networks-auto: true
+    proxy-networks-auto-mapped: "10.146.0.0/16"   # 保留基前缀，/16
+    # 可选：proxy-networks-auto-interface / -interval(30s) / -min-prefix(16) / -exclude([]CIDR)
+```
+
+- 映射只改前缀、不改 host bits：`192.168.4.0/22 → 10.146.0.0/22`、`192.168.6.193 → 10.146.2.193`。
+- 与手动 `proxy-networks` **互斥**；真实前缀 <16 或落在 overlay `10.144.0.0/24`/mapped 基前缀内会被跳过并 warn。
+- 检测排除接口类型（lo/utun/tun/tap/Meta/easytier*/docker*/br-*/bridge*/veth*/tailscale*/wg*），
+  **不按家侧/办公公告前缀排除**（异地同前缀 LAN 是正常情况）。
+- 30s 重检测，变化才 patch（2s 去抖，Remove 旧 real + Add 新 mapped）；关闭该项即撤公告。
+- 客户端规则里**不要**把 `10.146.0.0/16` 指向任何出站（mapped 只用于家侧→客户端方向）。
+
 ## 三、改配置前的 5 条回归（每条都应有读数，不许"看着像通"）
 
 ```bash

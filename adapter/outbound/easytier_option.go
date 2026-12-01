@@ -6,9 +6,11 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	corehost "github.com/easytier/easytier/easytier-go"
 	"github.com/metacubex/mihomo/component/easytier"
@@ -33,24 +35,32 @@ type EasyTierOption struct {
 	MappedListeners []string `proxy:"mapped-listeners,omitempty"`
 	ExitNodes       []string `proxy:"exit-nodes,omitempty"`
 	// FORK(easytier-stun): 覆盖 STUN 列表 ✓ —— 留空则用 fork 默认（v6 关闭 ✓，见 component/easytier/toml.go）
-	STUNServers         []string `proxy:"stun-servers,omitempty"`
-	STUNServersV6       []string `proxy:"stun-servers-v6,omitempty"`
-	ProxyNetworks       []string `proxy:"proxy-networks,omitempty"`
-	InstanceName        string   `proxy:"instance-name,omitempty"`
-	StateDir            string   `proxy:"state-dir,omitempty"`
-	UDP                 bool     `proxy:"udp,omitempty"`
-	AcceptDNS           *bool    `proxy:"accept-dns,omitempty"`
-	EnableExitNode      *bool    `proxy:"enable-exit-node,omitempty"`
-	EnableEncryption    *bool    `proxy:"enable-encryption,omitempty"`
-	EncryptionAlgorithm string   `proxy:"encryption-algorithm,omitempty"`
-	PrivateMode         *bool    `proxy:"private-mode,omitempty"`
-	LatencyFirst        *bool    `proxy:"latency-first,omitempty"`
-	DisableP2P          *bool    `proxy:"disable-p2p,omitempty"`
-	EnableKCPProxy      *bool    `proxy:"enable-kcp-proxy,omitempty"`
-	DisableKCPInput     *bool    `proxy:"disable-kcp-input,omitempty"`
-	EnableQUICProxy     *bool    `proxy:"enable-quic-proxy,omitempty"`
-	DisableQUICInput    *bool    `proxy:"disable-quic-input,omitempty"`
-	MTU                 int      `proxy:"mtu,omitempty"`
+	STUNServers   []string `proxy:"stun-servers,omitempty"`
+	STUNServersV6 []string `proxy:"stun-servers-v6,omitempty"`
+	ProxyNetworks []string `proxy:"proxy-networks,omitempty"`
+	// FORK(easytier-lan-announce): 自动检测 LAN 前缀，映射公告到保留 /16（SDD §5.1）。
+	// 与手动 ProxyNetworks 互斥（v1 不叠加）。
+	ProxyNetworksAuto          bool     `proxy:"proxy-networks-auto,omitempty"`
+	ProxyNetworksAutoMapped    string   `proxy:"proxy-networks-auto-mapped,omitempty"`
+	ProxyNetworksAutoInterface string   `proxy:"proxy-networks-auto-interface,omitempty"`
+	ProxyNetworksAutoInterval  string   `proxy:"proxy-networks-auto-interval,omitempty"`
+	ProxyNetworksAutoMinPrefix int      `proxy:"proxy-networks-auto-min-prefix,omitempty"`
+	ProxyNetworksAutoExclude   []string `proxy:"proxy-networks-auto-exclude,omitempty"`
+	InstanceName               string   `proxy:"instance-name,omitempty"`
+	StateDir                   string   `proxy:"state-dir,omitempty"`
+	UDP                        bool     `proxy:"udp,omitempty"`
+	AcceptDNS                  *bool    `proxy:"accept-dns,omitempty"`
+	EnableExitNode             *bool    `proxy:"enable-exit-node,omitempty"`
+	EnableEncryption           *bool    `proxy:"enable-encryption,omitempty"`
+	EncryptionAlgorithm        string   `proxy:"encryption-algorithm,omitempty"`
+	PrivateMode                *bool    `proxy:"private-mode,omitempty"`
+	LatencyFirst               *bool    `proxy:"latency-first,omitempty"`
+	DisableP2P                 *bool    `proxy:"disable-p2p,omitempty"`
+	EnableKCPProxy             *bool    `proxy:"enable-kcp-proxy,omitempty"`
+	DisableKCPInput            *bool    `proxy:"disable-kcp-input,omitempty"`
+	EnableQUICProxy            *bool    `proxy:"enable-quic-proxy,omitempty"`
+	DisableQUICInput           *bool    `proxy:"disable-quic-input,omitempty"`
+	MTU                        int      `proxy:"mtu,omitempty"`
 	// FORK(easytier-tun): 宿主 TUN 模式；tun-routes 为 pin 进该设备的前缀列表。
 	Tun       bool     `proxy:"tun,omitempty"`
 	TunRoutes []string `proxy:"tun-routes,omitempty"`
@@ -76,6 +86,62 @@ type EasyTierOption struct {
 //	· 默认 state-dir 是 easytier/<出站名> ✓ → 每个「主机 × 出站」各有一份 ✓ → 天然唯一 ✓；
 //	· **由本 fork 拥有** ✓，刻意不去碰 guest 自己的 machine_id 文件 ✗（避免两边争写 ✓）；
 //	· 名字问题**绝不能让出站起不来** ✓：任何一步失败都退回不带后缀的形态 ✓。
+
+// autoProxyNetworkSettings 是 proxy-networks-auto 的规范化配置（SDD §5.1/§5.2）。
+// 关闭时返回默认值；开启时校验互斥、mapped 基前缀、周期、最小长度与额外排除前缀。
+type autoProxyNetworkSettings struct {
+	Enabled   bool
+	Mapped    netip.Prefix
+	Interval  time.Duration
+	MinPrefix int
+	Interface string
+	Exclude   []netip.Prefix
+}
+
+func (o EasyTierOption) autoProxyNetworkSettings() (autoProxyNetworkSettings, error) {
+	settings := autoProxyNetworkSettings{
+		Interval:  easytier.DefaultLANInterval,
+		MinPrefix: easytier.DefaultLANMinPrefix,
+	}
+	if !o.ProxyNetworksAuto {
+		return settings, nil
+	}
+	settings.Enabled = true
+	if len(o.ProxyNetworks) > 0 {
+		return settings, fmt.Errorf("easytier: proxy-networks-auto cannot be combined with proxy-networks (v1 mutually exclusive)")
+	}
+	mapped, err := easytier.ParseAutoMappedBase(o.ProxyNetworksAutoMapped)
+	if err != nil {
+		return settings, err
+	}
+	settings.Mapped = mapped
+	if raw := strings.TrimSpace(o.ProxyNetworksAutoInterval); raw != "" {
+		interval, err := time.ParseDuration(raw)
+		if err != nil || interval <= 0 {
+			return settings, fmt.Errorf("easytier: proxy-networks-auto-interval %q must be a positive duration", raw)
+		}
+		settings.Interval = interval
+	}
+	if o.ProxyNetworksAutoMinPrefix != 0 {
+		if o.ProxyNetworksAutoMinPrefix < easytier.DefaultLANMinPrefix {
+			return settings, fmt.Errorf("easytier: proxy-networks-auto-min-prefix %d must be >= %d", o.ProxyNetworksAutoMinPrefix, easytier.DefaultLANMinPrefix)
+		}
+		settings.MinPrefix = o.ProxyNetworksAutoMinPrefix
+	}
+	settings.Interface = strings.TrimSpace(o.ProxyNetworksAutoInterface)
+	for _, raw := range o.ProxyNetworksAutoExclude {
+		prefix, err := netip.ParsePrefix(strings.TrimSpace(raw))
+		if err != nil {
+			return settings, fmt.Errorf("easytier: proxy-networks-auto-exclude %q is not a CIDR: %w", raw, err)
+		}
+		prefix = prefix.Masked()
+		if !prefix.Addr().Is4() {
+			return settings, fmt.Errorf("easytier: proxy-networks-auto-exclude %q is not IPv4", raw)
+		}
+		settings.Exclude = append(settings.Exclude, prefix)
+	}
+	return settings, nil
+}
 
 // safeEasyTierStateDir 解析并校验 state 目录 ✓ —— 两处调用共用同一套规则 ✓：
 //

@@ -238,9 +238,16 @@ func (c Config) RenderTOML() (string, error) {
 			writeTOMLStringField(&encoded, "peer_public_key", peer.PeerPublicKey)
 		}
 	}
-	for _, network := range c.ProxyNetworks {
+	proxyNetworks, err := ParseProxyNetworkSpecs(c.ProxyNetworks)
+	if err != nil {
+		return "", err
+	}
+	for _, network := range proxyNetworks {
 		encoded.WriteString("\n[[proxy_network]]\n")
-		writeTOMLStringField(&encoded, "cidr", network)
+		writeTOMLStringField(&encoded, "cidr", network.Real.String())
+		if network.Mapped.IsValid() {
+			writeTOMLStringField(&encoded, "mapped_cidr", network.Mapped.String())
+		}
 	}
 
 	encoded.WriteString("\n[flags]\n")

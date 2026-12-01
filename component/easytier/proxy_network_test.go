@@ -2,6 +2,8 @@ package easytier
 
 import (
 	"context"
+	"net/netip"
+	"strings"
 	"testing"
 
 	apiconfig "github.com/easytier/easytier/easytier-go/proto/api/config"
@@ -67,4 +69,96 @@ func (r recorder) PatchConfig(_ context.Context, patch *apiconfig.InstanceConfig
 	*r.calls++
 	*r.last = patch
 	return nil
+}
+
+func TestParseProxyNetworkSpecs(t *testing.T) {
+	specs, err := ParseProxyNetworkSpecs([]string{"192.168.4.0/22", "192.168.31.0/24->10.146.0.0/24"})
+	if err != nil {
+		t.Fatalf("ParseProxyNetworkSpecs: %v", err)
+	}
+	if len(specs) != 2 {
+		t.Fatalf("want 2 specs, got %d", len(specs))
+	}
+	if specs[0].Mapped.IsValid() {
+		t.Fatalf("plain spec must not have mapped: %+v", specs[0])
+	}
+	if specs[1].Real.String() != "192.168.31.0/24" || specs[1].Mapped.String() != "10.146.0.0/24" {
+		t.Fatalf("mapped spec = %+v", specs[1])
+	}
+	if _, err := ParseProxyNetworkSpecs([]string{"192.168.4.0/22->10.146.0.0/24"}); err == nil {
+		t.Fatal("mismatched mapped length must fail")
+	}
+	if _, err := ParseProxyNetworkSpecs([]string{"192.168.4.0/22->bad"}); err == nil {
+		t.Fatal("invalid mapped cidr must fail")
+	}
+}
+
+func TestApplyProxyNetworksMappedEncoding(t *testing.T) {
+	var calls int
+	var lastPatch *apiconfig.InstanceConfigPatch
+	if err := ApplyProxyNetworks(context.Background(), recorder{&calls, &lastPatch}, []string{"192.168.4.0/22->10.146.0.0/22"}); err != nil {
+		t.Fatalf("ApplyProxyNetworks mapped: %v", err)
+	}
+	patches := lastPatch.GetProxyNetworks()
+	if len(patches) != 1 {
+		t.Fatalf("want 1 patch, got %d", len(patches))
+	}
+	if got := patches[0].GetMappedCidr(); got.GetNetworkLength() != 22 || got.GetAddress().GetAddr() != 0x0a920000 {
+		t.Fatalf("mapped cidr encoded wrong: %+v", got)
+	}
+	if got := patches[0].GetCidr(); got.GetAddress().GetAddr() != 0xc0a80400 {
+		t.Fatalf("real cidr encoded wrong: %+v", got)
+	}
+}
+
+func TestReconcileProxyNetworks(t *testing.T) {
+	var calls int
+	var lastPatch *apiconfig.InstanceConfigPatch
+	old := ProxyNetworkSpec{Real: netip.MustParsePrefix("192.168.4.0/22"), Mapped: netip.MustParsePrefix("10.146.0.0/22")}
+	next := ProxyNetworkSpec{Real: netip.MustParsePrefix("10.0.7.0/24"), Mapped: netip.MustParsePrefix("10.146.0.0/24")}
+	if err := ReconcileProxyNetworks(context.Background(), recorder{&calls, &lastPatch}, []ProxyNetworkSpec{next}, []ProxyNetworkSpec{old}); err != nil {
+		t.Fatalf("ReconcileProxyNetworks: %v", err)
+	}
+	patches := lastPatch.GetProxyNetworks()
+	if len(patches) != 2 {
+		t.Fatalf("want REMOVE+ADD, got %d patches", len(patches))
+	}
+	if patches[0].GetAction() != apiconfig.ConfigPatchAction_REMOVE || patches[0].GetCidr().GetAddress().GetAddr() != 0xc0a80400 {
+		t.Fatalf("remove patch = %+v", patches[0])
+	}
+	if patches[1].GetAction() != apiconfig.ConfigPatchAction_ADD || patches[1].GetMappedCidr().GetNetworkLength() != 24 {
+		t.Fatalf("add patch = %+v", patches[1])
+	}
+
+	// 同一个 real 仍在 desired 里 ⇒ 不 Remove；空 desired+空 managed ⇒ 不调 RPC。
+	calls = 0
+	if err := ReconcileProxyNetworks(context.Background(), recorder{&calls, &lastPatch}, []ProxyNetworkSpec{old}, []ProxyNetworkSpec{old}); err != nil {
+		t.Fatalf("ReconcileProxyNetworks unchanged: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("unchanged real should still ADD (guest dedups), calls=%d", calls)
+	}
+	calls = 0
+	if err := ReconcileProxyNetworks(context.Background(), recorder{&calls, &lastPatch}, nil, nil); err != nil {
+		t.Fatalf("ReconcileProxyNetworks empty: %v", err)
+	}
+	if calls != 0 {
+		t.Fatalf("empty reconcile must not call the guest, calls=%d", calls)
+	}
+}
+
+func TestRenderTOMLMappedProxyNetwork(t *testing.T) {
+	rendered, err := Config{
+		NetworkName:   "n",
+		Peers:         []string{"tcp://127.0.0.1:11010"},
+		ProxyNetworks: []string{"192.168.4.0/22->10.146.0.0/22"},
+	}.RenderTOML()
+	if err != nil {
+		t.Fatalf("RenderTOML: %v", err)
+	}
+	for _, want := range []string{"cidr = \"192.168.4.0/22\"", "mapped_cidr = \"10.146.0.0/22\""} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("rendered TOML missing %q:\n%s", want, rendered)
+		}
+	}
 }

@@ -74,7 +74,8 @@ echo "③ 安装"
 for t in "${TARGETS[@]}"; do install -m 755 "$NEW" "$t"; echo "   $t"; done
 
 echo "④ 重启并自证"
-launchctl kickstart -k system/io.github.clash-verge-rev.clash-verge-rev 2>/dev/null || true
+# 服务标签必须带 .service（et-apply 的 LABEL 同值）；旧值会 kickstart 失败，导致“文件已装但脚本报失败”。
+launchctl kickstart -k system/io.github.clash-verge-rev.clash-verge-rev.service 2>/dev/null || true
 ok=0
 for _ in $(seq 1 15); do
   sleep 2

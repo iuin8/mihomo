@@ -62,6 +62,9 @@ type EasyTier struct {
 	overlayEgress easytier.OverlayEgress
 	// FORK(easytier-exit-egress): 替对端拨号用的出网口（尊重 dialer-proxy）
 	forwardDialer C.Dialer
+	// FORK(easytier-lan-announce): 自动 LAN 映射公告（仅 ProxyNetworksAuto 时启用）。
+	autoProxy    autoProxyNetworkSettings
+	lanAnnouncer *easytier.LANAnnouncer
 }
 
 func NewEasyTier(option EasyTierOption) (*EasyTier, error) {
@@ -74,6 +77,11 @@ func NewEasyTier(option EasyTierOption) (*EasyTier, error) {
 		return nil, err
 	}
 	configTOML = easytier.ApplyRequiredFlags(configTOML)
+	// FORK(easytier-lan-announce): 规范化/校验自动公告配置（互斥、mapped、周期、最小长度、exclude）。
+	var autoProxy autoProxyNetworkSettings
+	if autoProxy, err = option.autoProxyNetworkSettings(); err != nil {
+		return nil, err
+	}
 	// FORK(easytier-tun): TUN 模式改为 no_tun=false，并在构造期校验参数（配置错误快速失败）
 	var (
 		tunPrefix netip.Prefix
@@ -123,6 +131,7 @@ func NewEasyTier(option EasyTierOption) (*EasyTier, error) {
 		stateDir:   stateDir,
 		tunPrefix:  tunPrefix,
 		tunRoutes:  tunRoutes,
+		autoProxy:  autoProxy,
 		zone:       easytier.NormalizeZone(option.TLDDNSZone),
 		ctx:        ctx,
 		cancel:     cancel,
@@ -323,6 +332,35 @@ func (e *EasyTier) init() error {
 	}
 	if len(e.option.ProxyNetworks) > 0 {
 		log.Infoln("[EasyTier](%s) proxy networks announced: %v", e.Name(), e.option.ProxyNetworks)
+	}
+	// FORK(easytier-lan-announce): 自动检测 LAN 并映射公告。首次检测同步做（失败只告警），
+	// 之后按周期重试；真实前缀变化时 2s 去抖，再 Remove 旧 real + Add 新映射。
+	if e.autoProxy.Enabled {
+		announcer := easytier.NewLANAnnouncer(easytier.LANAnnounceOptions{
+			Detector: &easytier.DefaultDetector{
+				Interface:         e.autoProxy.Interface,
+				FallbackInterface: e.option.Interface,
+				MinPrefix:         e.autoProxy.MinPrefix,
+				Base:              e.autoProxy.Mapped,
+				Exclude:           e.autoProxy.Exclude,
+			},
+			Base:     e.autoProxy.Mapped,
+			Interval: e.autoProxy.Interval,
+			Apply: func(ctx context.Context, desired, managed []easytier.ProxyNetworkSpec) error {
+				return easytier.ReconcileProxyNetworks(ctx, instance, desired, managed)
+			},
+			Infof: func(format string, args ...any) {
+				log.Infoln("[EasyTier](%s) "+format, append([]any{e.Name()}, args...)...)
+			},
+			Warnf: func(format string, args ...any) {
+				log.Warnln("[EasyTier](%s) "+format, append([]any{e.Name()}, args...)...)
+			},
+		})
+		e.mu.Lock()
+		e.lanAnnouncer = announcer
+		e.mu.Unlock()
+		announcer.Start(e.ctx)
+		log.Infoln("[EasyTier](%s) auto LAN announce enabled (mapped base %s, interval %s, min-prefix %d)", e.Name(), e.autoProxy.Mapped, e.autoProxy.Interval, e.autoProxy.MinPrefix)
 	}
 	// FORK(easytier-tun): 登记"经 overlay 送出"的出口 —— 宿主 mihomo 的 TUN 栈给 overlay
 	// 对端的回包必须交回 guest，写进 TUN 设备会被内核丢掉（Linux 判 martian 源 / macOS 需
@@ -576,7 +614,13 @@ func (e *EasyTier) shutdown() error {
 	e.tunBridge = nil
 	overlayEgress := e.overlayEgress
 	e.overlayEgress = nil
+	lanAnnouncer := e.lanAnnouncer
+	e.lanAnnouncer = nil
 	e.mu.Unlock()
+	// FORK(easytier-lan-announce): 先停 ticker，再关实例；Stop 会等 goroutine 退出。
+	if lanAnnouncer != nil {
+		lanAnnouncer.Stop()
+	}
 	// FORK(easytier-tun): 先撤出向出口（否则宿主栈会往已停的实例里塞包），再停包面搬运并关设备
 	easytier.ClearOverlayEgress(overlayEgress)
 	if tunBridge != nil {
