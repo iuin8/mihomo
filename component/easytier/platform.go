@@ -32,11 +32,12 @@ import (
 //
 // ⇒ 只有 `TCPConnectProxyNAT` 是"替对端拨号" ✓。先前误用 `TCPConnectDataPlane` ✗：
 // 它同时覆盖数据面**会话自身**的连接 ⇒ 一代理就把会话打死（实测：整条出站起不来/全部目标 503 ✗）。
-func ServicesWithForward(d, forward C.Dialer) platform.Services {
+func ServicesWithForward(d, forward C.Dialer, snapshot platform.EnvironmentSnapshot) platform.Services {
 	return platform.Services{
 		Sockets:     SocketFactory{Dialer: d, ForwardDialer: forward},
 		DNS:         DNSResolver{},
 		Environment: ConnectorEnvironment{Dialer: d},
+		Snapshot:    snapshot,
 	}
 }
 

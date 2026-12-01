@@ -93,7 +93,7 @@ func lanInterfaceExcluded(name string) bool {
 	if lower == "lo" || strings.HasPrefix(lower, "lo") {
 		return true
 	}
-	for _, prefix := range []string{"utun", "tun", "tap", "meta", "easytier", "docker", "br-", "bridge", "veth", "tailscale", "wg"} {
+	for _, prefix := range []string{"utun", "tun", "tap", "meta", "easytier", "docker", "br-", "bridge", "veth", "tailscale", "wg", "kube-", "cali", "nodelocaldns"} {
 		if strings.HasPrefix(lower, prefix) {
 			return true
 		}

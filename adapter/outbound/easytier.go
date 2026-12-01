@@ -291,7 +291,7 @@ func (e *EasyTier) init() error {
 	// WASI module's tracing output goes to io.Discard and an embedded instance is a black box.
 	guestLog := easytier.NewGuestLogWriter(instanceName)
 	host, err := corehost.New(e.ctx, corehost.Options{
-		Platform:  easytier.ServicesWithForward(e.dialer, e.forwardDialer),
+		Platform:  easytier.ServicesWithForward(e.dialer, e.forwardDialer, easytier.HostEnvironmentSnapshot(e.option.Interface, e.option.Listeners)),
 		LogWriter: guestLog,
 	})
 	if err != nil {
