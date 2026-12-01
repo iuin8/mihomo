@@ -63,7 +63,7 @@ func HostEnvironmentSnapshot(interfaceName string, listeners []string) platform.
 	}
 	addresses := selectHostInterfaceIPv4s(interfaces, interfaceName)
 	if interfaceName != "" && len(addresses) == 0 {
-		log.Warnln("[EasyTier] interface-name %q matched no usable LAN IPv4; direct-connect candidates empty (relay fallback)", interfaceName)
+		log.Warnln("[EasyTier] interface-name %q matched no usable LAN IPv4; direct-connect candidates empty (listening instances may fail to start; dialers fall back to relay)", interfaceName)
 	}
 	return platform.EnvironmentSnapshot{
 		InterfaceIPv4s:    addresses,
