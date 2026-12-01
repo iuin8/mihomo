@@ -181,7 +181,8 @@ type ingressSink struct {
 //
 // /32 之后设备只持有**一个本机地址**、不派生网段路由 ✓ ⇒ 内核按正常本机地址做本地交付 ✓✓；
 // 对端网段的路由由 ensureOverlayRoute 自己装 ✓（darwin 本来就装 ✓，见 tun_route.go 的说明 ✓）。
-// 其它平台保持原前缀 ✓：Linux 依赖内核从接口地址派生网段路由 ✓（实测可用 ✓，别动它 ✗）。
+// 所有 IPv4 平台都用 /32：Linux 若保留 /24 会派生 proto kernel(metric 0) 网段路由，压过我们的显式 metric；
+// Linux 的 overlay 路由由 ensureOverlayRoute 自己装（见 tun_route.go）；Windows 的 TUN 路由未承诺/未验证（SDD §风险）。
 func tunAddressPrefix(prefix netip.Prefix) netip.Prefix {
 	if prefix.IsValid() && prefix.Addr().Is4() {
 		// /32 on both platforms: never let the kernel derive a proto-kernel
