@@ -22,6 +22,7 @@ import (
 	"github.com/metacubex/mihomo/log"
 
 	corehost "github.com/easytier/easytier/easytier-go"
+	"github.com/easytier/easytier/easytier-go/platform"
 )
 
 const (
@@ -65,6 +66,7 @@ type EasyTier struct {
 	// FORK(easytier-lan-announce): 自动 LAN 映射公告（仅 ProxyNetworksAuto 时启用）。
 	autoProxy    autoProxyNetworkSettings
 	lanAnnouncer *easytier.LANAnnouncer
+	envWatcher   *easytier.HostEnvWatcher
 }
 
 func NewEasyTier(option EasyTierOption) (*EasyTier, error) {
@@ -328,6 +330,21 @@ func (e *EasyTier) init() error {
 		return err
 	}
 	log.Infoln("[EasyTier](%s) instance %s running", e.Name(), instance.ID())
+	// FORK(easytier-dynamic-env): push the current snapshot once and start the 30s watcher;
+	// both share the instance lifetime and stop before the instance closes.
+	initialEnvironment := easytier.HostEnvironmentSnapshot(e.option.Interface, e.option.Listeners)
+	if err := instance.UpdateEnvironment(e.ctx, initialEnvironment); err != nil {
+		log.Warnln("[EasyTier](%s) initial host environment push failed: %v", e.Name(), err)
+	} else {
+		log.Infoln("[EasyTier](%s) initial host environment pushed: interface_ipv4s=%v", e.Name(), initialEnvironment.InterfaceIPv4s)
+	}
+	envWatcher := easytier.StartHostEnvWatcher(e.ctx, e.option.Interface, e.option.Listeners, func(ctx context.Context, snapshot platform.EnvironmentSnapshot) error {
+		return instance.UpdateEnvironment(ctx, snapshot)
+	})
+	e.mu.Lock()
+	e.envWatcher = envWatcher
+	e.mu.Unlock()
+	log.Infoln("[EasyTier](%s) host environment watcher started", e.Name())
 	// FORK(easytier-proxy-networks): proxy-networks 只写创建期 TOML 是不生效的 ——
 	// guest 的 TOML 反序列化路径不调用 add_proxy_cidr，只有它的 CLI 与 config-patch RPC
 	// 那条路才会，所以本节点公告不出去、对端学不到路由。实例起来后对账一次。
@@ -627,7 +644,14 @@ func (e *EasyTier) shutdown() error {
 	e.overlayEgress = nil
 	lanAnnouncer := e.lanAnnouncer
 	e.lanAnnouncer = nil
+	envWatcher := e.envWatcher
+	e.envWatcher = nil
 	e.mu.Unlock()
+	// FORK(easytier-dynamic-env): 先停环境 watcher，再关实例；Stop 会等 goroutine 退出。
+	if envWatcher != nil {
+		envWatcher.Stop()
+		log.Infoln("[EasyTier](%s) host environment watcher stopped", e.Name())
+	}
 	// FORK(easytier-lan-announce): 先停 ticker，再关实例；Stop 会等 goroutine 退出。
 	if lanAnnouncer != nil {
 		lanAnnouncer.Stop()
