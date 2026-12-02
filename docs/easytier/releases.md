@@ -29,13 +29,13 @@
 本 fork 同步：
 
 - pin `github.com/easytier/easytier/easytier-go` →
-  `v0.0.0-20261026163904-48ccc56a1aa4`（EasyTier main `48ccc56a`）
+  `v0.0.0-20261202073459-dabc0e1d9f81`（iuin8/EasyTier `phase2/dynamic-env-core` `dabc0e1d`）
 - **删除** `third_party/easytier-go-fin-on-close.patch`、`easytier-go-wasm-provenance.patch`、
   `third_party/easytier-go-wasi/`；**不再直接使用上游 `internal/artifact`**（其 provenance 指向
   不可达的 `5f1eaa7c`），改用下面的 fork-owned 重编产物
 - 保留 fork 补丁：interpreter、host-misc、patch-config
-- wasm 由 pin `48ccc56a` 的源码重编（上游 artifact provenance 指向不可达的 5f1eaa7c）：
-  Commit `48ccc56a…` / SHA256 `a9ed0c85…`；fork-owned `third_party/easytier-go-artifact/`
+- wasm 由 pin `dabc0e1d` 的 fork 源码重编：
+  Commit `dabc0e1d…` / SHA256 `a5e8e77e…`；fork-owned `third_party/easytier-go-artifact/`
   固定 commit/sha/schema，并由 setup 断言关键 ABI、无 ring 导入
 - 验证：`go test ./component/easytier ./adapter/outbound` PASS；`go build ./...` PASS；
   `third_party/easytier-go/tests` 的 TCP/UDP 数据面测试 PASS

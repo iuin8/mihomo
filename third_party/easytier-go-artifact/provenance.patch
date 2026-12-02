@@ -6,8 +6,8 @@
  const (
 -	Commit = "5f1eaa7c9f9d3e89e9b75a6d87531a436fae40c4"
 -	SHA256 = "de332a01eb4141e2e86ecee89500c40cc7d07a822a381868f95bb231bfc3739c"
-+	Commit = "48ccc56a1aa4a63ec5192f71e85b330b155f0136"
-+	SHA256 = "a9ed0c8561b1d63a7422e2c1ebcc9293a410fac7606cc8a7a35ccdbb906bd05d"
++	Commit = "dabc0e1d9f81d83c0592ec66b98158fe34a0a289"
++	SHA256 = "a5e8e77e3aa2ea561f85abf3ecdb3b977d5c8e2041309734951a92a2ac6781ac"
  )
 --- a/proto/provenance.go
 +++ b/proto/provenance.go
@@ -16,6 +16,6 @@
  
  const (
 -	EasyTierCommit = "5f1eaa7c9f9d3e89e9b75a6d87531a436fae40c4"
-+	EasyTierCommit = "48ccc56a1aa4a63ec5192f71e85b330b155f0136"
++	EasyTierCommit = "dabc0e1d9f81d83c0592ec66b98158fe34a0a289"
  	SchemaSHA256   = "33516bc93a3fd43df341ce081a904c1f8c5fd00ea5c33d78925e2359312a926c"
  )

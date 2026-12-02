@@ -22,8 +22,24 @@ fail() {
 version=$(awk -v m="$module" '$1 == m { print $2; exit }' go.mod)
 [[ -n "$version" ]] || fail "无法在 go.mod 里找到 $module 的版本"
 
+expected_commit="$(sed -n 's/^commit=//p' "$artifact_dir/SHA256SUMS")"
+[[ -n "$expected_commit" ]] || fail "fork artifact 缺少 commit"
+
 src="$(go env GOMODCACHE)/$module@$version"
-[[ -d "$src" ]] || fail "模块缓存里没有 $module@$version（先执行：go mod download $module@$version）"
+if [[ ! -d "$src" ]]; then
+  command -v git >/dev/null || fail "git is required to fetch the pinned EasyTier fork commit"
+  tmp="${src}.tmp.$$"
+  rm -rf "$tmp"
+  git clone --filter=blob:none --no-checkout https://github.com/iuin8/EasyTier.git "$tmp" >/dev/null 2>&1 || \
+    fail "无法克隆 iuin8/EasyTier fork 到 $tmp"
+  git -C "$tmp" fetch --depth 1 origin "$expected_commit" >/dev/null 2>&1 || \
+    fail "fork 中找不到 commit $expected_commit"
+  git -C "$tmp" checkout --detach "$expected_commit" >/dev/null 2>&1 || \
+    fail "无法 checkout fork commit $expected_commit"
+  mkdir -p "$(dirname "$src")"
+  mv "$tmp/easytier-go" "$src"
+  rm -rf "$tmp"
+fi
 
 [[ -d "$artifact_dir" ]] || fail "缺少 fork artifact 目录：${artifact_dir}（不能用上游未固定产物静默代替）"
 for required in easytier_core.wasm SHA256SUMS provenance.patch; do
