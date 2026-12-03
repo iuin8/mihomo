@@ -53,8 +53,9 @@ var listHostInterfaces = func() ([]hostInterface, error) {
 // InterfaceIPv4s/LocalIPs are the LAN addresses used as direct-connect
 // candidates and local-IP guards; ProtectedTCPPorts is this instance's own
 // TCP listener port set (so two instances on the same host do not reject each
-// other's listeners). The snapshot is frozen at instance creation; dynamic
-// updates are Phase 2 (host ABI UpdateEnvironment).
+// other's listeners). The snapshot is taken at instance creation; dynamic
+// updates arrive via the host ABI (TakeEnvironmentUpdate, ABI v1) and the
+// host watcher.
 func HostEnvironmentSnapshot(interfaceName string, listeners []string) platform.EnvironmentSnapshot {
 	interfaces, err := listHostInterfaces()
 	if err != nil {

@@ -2,8 +2,6 @@ package easytier
 
 import (
 	"context"
-	"fmt"
-	"net/netip"
 	"slices"
 	"time"
 
@@ -77,5 +75,3 @@ func (watcher *HostEnvWatcher) Stop() {
 	<-watcher.done
 }
 
-var _ = fmt.Sprintf
-var _ = netip.Addr{}
