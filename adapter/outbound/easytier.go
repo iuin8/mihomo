@@ -338,7 +338,7 @@ func (e *EasyTier) init() error {
 	} else {
 		log.Infoln("[EasyTier](%s) initial host environment pushed: interface_ipv4s=%v", e.Name(), initialEnvironment.InterfaceIPv4s)
 	}
-	envWatcher := easytier.StartHostEnvWatcher(e.ctx, e.option.Interface, e.option.Listeners, func(ctx context.Context, snapshot platform.EnvironmentSnapshot) error {
+	envWatcher := easytier.StartHostEnvWatcher(e.ctx, e.Name(), e.option.Interface, e.option.Listeners, func(ctx context.Context, snapshot platform.EnvironmentSnapshot) error {
 		return instance.UpdateEnvironment(ctx, snapshot)
 	})
 	e.mu.Lock()

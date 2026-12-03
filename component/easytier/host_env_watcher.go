@@ -28,6 +28,7 @@ var hostEnvSnapshot = HostEnvironmentSnapshot
 // reloads or restarts the instance; it only calls UpdateEnvironment.
 func StartHostEnvWatcher(
 	parent context.Context,
+	instanceName string,
 	interfaceName string,
 	listeners []string,
 	apply func(context.Context, platform.EnvironmentSnapshot) error,
@@ -53,7 +54,7 @@ func StartHostEnvWatcher(
 				log.Warnln("[EasyTier] environment update failed: %v", err)
 				continue
 			}
-			log.Infoln("[EasyTier] environment updated: interface_ipv4s=%v", next.InterfaceIPv4s)
+			log.Infoln("[EasyTier](%s) environment updated: interface_ipv4s=%v", instanceName, next.InterfaceIPv4s)
 			last = next
 		}
 	}()

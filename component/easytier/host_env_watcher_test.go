@@ -30,7 +30,7 @@ func TestHostEnvWatcherAppliesChanges(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	watcher := StartHostEnvWatcher(ctx, "", nil, func(context.Context, platform.EnvironmentSnapshot) error {
+	watcher := StartHostEnvWatcher(ctx, "test", "", nil, func(context.Context, platform.EnvironmentSnapshot) error {
 		calls.Add(1)
 		return nil
 	})
