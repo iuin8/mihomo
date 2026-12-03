@@ -74,4 +74,3 @@ func (watcher *HostEnvWatcher) Stop() {
 	watcher.cancel()
 	<-watcher.done
 }
-
