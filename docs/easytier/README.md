@@ -28,7 +28,7 @@
 - name: et-fa
   type: easytier
   tun: true                       # 建真 TUN（**必须是本 fork 的内核** ✗ 上游会静默忽略 ✗）
-  ipv4: <overlay 里的唯一地址>/24
+  # ipv4: <overlay 里的唯一地址>/24 # 可选；省略 = guest DHCP 自动分配，host TUN 跟随（迁移热替换）
   enable-exit-node: true          # 允许家侧借我的网出网
   dialer-proxy: <你的代理组>       # ★ 替对端拨号走本机代理（不写 = 裸直连 ⇒ 国外全不通 ✗）
   peers: ["tcp://<会合点>:11010"]

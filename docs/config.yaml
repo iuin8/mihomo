@@ -1408,7 +1408,8 @@ proxies: # socks5
     network-name: example
     network-secret: secret
     # hostname: mihomo
-    # ipv4: 10.144.0.1/24
+    # tun: true # 建宿主 TUN（本 fork）；ipv4 可省略 → guest DHCP 自动分配并随迁移热替换
+    # ipv4: 10.144.0.1/24 # 静态 overlay 地址；tun 模式下与 dhcp: true 互斥
     # dhcp: true # ipv4 为空时默认开启，否则实例没有 overlay IPv4
     peers: # 可配置多个入口；默认不隐式连接 public.easytier.top；无 listeners 时至少填一个
       - tcp://192.0.2.10:11010

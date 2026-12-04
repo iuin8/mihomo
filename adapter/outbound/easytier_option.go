@@ -19,15 +19,19 @@ import (
 
 type EasyTierOption struct {
 	BasicOption
-	Name          string   `proxy:"name"`
-	NetworkName   string   `proxy:"network-name,omitempty"`
-	NetworkSecret string   `proxy:"network-secret,omitempty"`
-	Hostname      string   `proxy:"hostname,omitempty"`
-	IPv4          string   `proxy:"ipv4,omitempty"`
-	DHCP          bool     `proxy:"dhcp,omitempty"`
-	Peers         []string `proxy:"peers,omitempty"`
-	Listeners     []string `proxy:"listeners,omitempty"`
-	NoListener    *bool    `proxy:"no-listener,omitempty"`
+	Name          string `proxy:"name"`
+	NetworkName   string `proxy:"network-name,omitempty"`
+	NetworkSecret string `proxy:"network-secret,omitempty"`
+	Hostname      string `proxy:"hostname,omitempty"`
+	// FORK(easytier-tun-dhcp): tun:true 时可省略 —— 省略即由 guest DHCP 自动分配，
+	// host TUN 跟随 guest 的实际地址；显式设置时必须是 IPv4 CIDR（构造期解析，不等待 RPC）。
+	IPv4 string `proxy:"ipv4,omitempty"`
+	// DHCP 显式开启 guest 内 DHCP 地址分配；IPv4 为空时默认开启（见 toml.go）。
+	// tun:true 时与静态 IPv4 互斥：guest 忽略静态地址，TUN 会静默用错地址。
+	DHCP       bool     `proxy:"dhcp,omitempty"`
+	Peers      []string `proxy:"peers,omitempty"`
+	Listeners  []string `proxy:"listeners,omitempty"`
+	NoListener *bool    `proxy:"no-listener,omitempty"`
 	// FORK(easytier-logging): guest 内部日志级别（off/error/warn/warning/info/debug/trace）✓
 	// 注意：guest 行是经 log.Debugln 转发到宿主日志的 ⇒ **内核 log-level 也必须是 debug**
 	// 才看得到它们；只设本选项而内核是 info 时仍然看不到 guest 输出。

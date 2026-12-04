@@ -58,7 +58,10 @@ type EasyTier struct {
 	// FORK(easytier-tun): TUN 模式资源，见 docs/easytier/tun-mode-spec.md
 	tunBridge *easytier.TunBridge
 	tunPrefix netip.Prefix
-	tunRoutes []netip.Prefix
+	// FORK(easytier-tun-dhcp): tun:true 且没有静态 ipv4 时，地址由 guest DHCP 分配，
+	// host 轮询 ShowNodeInfo 获取并随迁移热替换；静态 ipv4 路径恒为 false（AC4）。
+	tunPrefixDynamic bool
+	tunRoutes        []netip.Prefix
 	// FORK(easytier-tun): 宿主 TUN 栈出向回 overlay 的出口（与 tun 模式无关，见 tun_egress.go）
 	overlayEgress easytier.OverlayEgress
 	// FORK(easytier-exit-egress): 替对端拨号用的出网口（尊重 dialer-proxy）
@@ -84,20 +87,38 @@ func NewEasyTier(option EasyTierOption) (*EasyTier, error) {
 	if autoProxy, err = option.autoProxyNetworkSettings(); err != nil {
 		return nil, err
 	}
-	// FORK(easytier-tun): TUN 模式改为 no_tun=false，并在构造期校验参数（配置错误快速失败）
+	// FORK(easytier-tun): TUN 模式改为 no_tun=false，并在构造期校验参数（配置错误快速失败）。
+	// FORK(easytier-tun-dhcp): 没有静态 ipv4 时不再要求它 —— guest 会用 DHCP 分配
+	//（RenderTOML 已渲染 dhcp = true），host TUN 在 Start 后跟随 guest 的实际地址。
 	var (
-		tunPrefix netip.Prefix
-		tunRoutes []netip.Prefix
+		tunPrefix        netip.Prefix
+		tunPrefixDynamic bool
+		tunRoutes        []netip.Prefix
 	)
 	if option.Tun {
 		configTOML = easytier.ApplyTunFlags(configTOML)
-		if tunPrefix, err = easytier.TunPrefix(option.IPv4); err != nil {
-			return nil, err
+		// guest 对 DHCP 管理的 family 会忽略静态 ipv4（instance/config.rs 的
+		// dhcp_initial_routes_ignore_static_addresses_of_managed_families）⇒
+		// 两者同时配置时 host TUN 会静默用错地址，构造期直接拒绝。
+		if option.DHCP && strings.TrimSpace(option.IPv4) != "" {
+			return nil, fmt.Errorf("easytier: dhcp cannot be combined with ipv4 in tun mode: the guest ignores the static address for a DHCP-managed family")
+		}
+		if strings.TrimSpace(option.IPv4) != "" {
+			if tunPrefix, err = easytier.TunPrefix(option.IPv4); err != nil {
+				return nil, err
+			}
+			if _, err = easytier.ResolveTunRouteMetric(option.TunRouteMetric, tunPrefix); err != nil {
+				return nil, err
+			}
+		} else {
+			tunPrefixDynamic = true
+			// 地址未知时 metric 的 auto 派生推迟到 prefix 到手（init 的
+			// waitGuestTunPrefix）；显式值的范围现在就能校验。
+			if err = easytier.ValidateTunRouteMetric(option.TunRouteMetric); err != nil {
+				return nil, err
+			}
 		}
 		if tunRoutes, err = easytier.TunRoutes(option.TunRoutes); err != nil {
-			return nil, err
-		}
-		if _, err = easytier.ResolveTunRouteMetric(option.TunRouteMetric, tunPrefix); err != nil {
 			return nil, err
 		}
 	} else if option.TunRouteMetric != 0 {
@@ -133,15 +154,16 @@ func NewEasyTier(option EasyTierOption) (*EasyTier, error) {
 			RoutingMark:  option.RoutingMark,
 			Prefer:       option.IPVersion,
 		}),
-		option:     option,
-		configTOML: configTOML,
-		stateDir:   stateDir,
-		tunPrefix:  tunPrefix,
-		tunRoutes:  tunRoutes,
-		autoProxy:  autoProxy,
-		zone:       easytier.NormalizeZone(option.TLDDNSZone),
-		ctx:        ctx,
-		cancel:     cancel,
+		option:           option,
+		configTOML:       configTOML,
+		stateDir:         stateDir,
+		tunPrefix:        tunPrefix,
+		tunPrefixDynamic: tunPrefixDynamic,
+		tunRoutes:        tunRoutes,
+		autoProxy:        autoProxy,
+		zone:             easytier.NormalizeZone(option.TLDDNSZone),
+		ctx:              ctx,
+		cancel:           cancel,
 	}
 	// FORK(easytier-exit-egress): 两个出网口 —— 隧道自身直连；**替对端拨号**（ProxyNAT）走 dialer-proxy。
 	// 父类 BasicOption.NewDialer 在 DialerProxy 为空时返回的就是普通 dialer，所以两种情况都对 ✓。
@@ -384,24 +406,39 @@ func (e *EasyTier) init() error {
 		announcer.Start(e.ctx)
 		log.Infoln("[EasyTier](%s) auto LAN announce enabled (mapped base %s, interval %s, min-prefix %d)", e.Name(), e.autoProxy.Mapped, e.autoProxy.Interval, e.autoProxy.MinPrefix)
 	}
+	// FORK(easytier-tun-dhcp): DHCP 模式下地址在 Start 后才由 guest 分配（bootstrap
+	// 实测 ~2-3s）；先等到它，后续 egress/TUN 全部用这个局部 prefix。静态 ipv4
+	// 路径不会进入这里（不新增 RPC/等待，AC4）。
+	tunPrefix := e.tunPrefix
+	if e.tunPrefixDynamic {
+		prefix, err := waitGuestTunPrefix(e.ctx, instance)
+		if err != nil {
+			return err
+		}
+		e.mu.Lock()
+		e.tunPrefix = prefix
+		e.mu.Unlock()
+		tunPrefix = prefix
+		log.Infoln("[EasyTier](%s) DHCP overlay address %s", e.Name(), prefix)
+	}
 	// FORK(easytier-tun): 登记"经 overlay 送出"的出口 —— 宿主 mihomo 的 TUN 栈给 overlay
 	// 对端的回包必须交回 guest，写进 TUN 设备会被内核丢掉（Linux 判 martian 源 / macOS 需
 	// net.inet.ip.forwarding）。有了它，借出口一侧才可能收到 SYN-ACK。
-	if egress := easytier.NewPlaneEgress(e.ctx, instance, e.tunPrefix); egress != nil {
+	if egress := easytier.NewPlaneEgress(e.ctx, instance, tunPrefix); egress != nil {
 		easytier.PublishOverlayEgress(egress)
 		e.mu.Lock()
 		e.overlayEgress = egress
 		e.mu.Unlock()
-		log.Infoln("[EasyTier](%s) overlay egress ready on %s", e.Name(), e.tunPrefix)
+		log.Infoln("[EasyTier](%s) overlay egress ready on %s", e.Name(), tunPrefix)
 	}
 	// FORK(easytier-tun): 接上宿主 TUN 设备与实例包面（需要 root / CAP_NET_ADMIN）
 	if e.option.Tun {
-		tunMetric, err := easytier.ResolveTunRouteMetric(e.option.TunRouteMetric, e.tunPrefix)
+		tunMetric, err := easytier.ResolveTunRouteMetric(e.option.TunRouteMetric, tunPrefix)
 		if err != nil {
 			return err
 		}
 		bridge, err := easytier.StartTunBridge(e.ctx, easytier.TunDeviceOptions{
-			Prefix:    e.tunPrefix,
+			Prefix:    tunPrefix,
 			MTU:       e.option.MTU,
 			Routes:    e.tunRoutes,
 			Metric:    tunMetric,
@@ -413,7 +450,7 @@ func (e *EasyTier) init() error {
 		e.mu.Lock()
 		e.tunBridge = bridge
 		e.mu.Unlock()
-		log.Infoln("[EasyTier](%s) tun mode enabled on %s", e.Name(), e.tunPrefix)
+		log.Infoln("[EasyTier](%s) tun mode enabled on %s", e.Name(), tunPrefix)
 	}
 	return nil
 }
@@ -444,10 +481,23 @@ func (e *EasyTier) serve() string {
 		}
 		return "instance stopped"
 	}
+	// FORK(easytier-tun-dhcp): DHCP 地址可能在运行期迁移（bootstrap → peer 子网、
+	// DHCP 冲突重分配）；在同一个 serve goroutine 里对账，替换失败返回原因，
+	// 由既有 loop() 的 shutdown+backoff 自愈。
+	var tunTick <-chan time.Time
+	if e.tunPrefixDynamic {
+		ticker := time.NewTicker(tunAddressReconcile)
+		defer ticker.Stop()
+		tunTick = ticker.C
+	}
 	for {
 		select {
 		case <-e.ctx.Done():
 			return ""
+		case <-tunTick:
+			if err := e.reconcileGuestTunPrefix(instance); err != nil {
+				return fmt.Sprintf("tun overlay address change: %v", err)
+			}
 		case event, ok := <-events:
 			if !ok {
 				return "instance stopped"

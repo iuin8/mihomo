@@ -121,11 +121,23 @@ func ensureOverlayRoute(prefix netip.Prefix, address netip.Addr, metric int) (fu
 		return noop, fmt.Errorf("easytier: add overlay route %s via %s: %w", network, name, err)
 	}
 	log.Infoln("[EasyTier] overlay route %s installed on %s (return path for overlay peers)", network, name)
-	return func() {
-		if output, err := routeRunner("route", "-n", "delete", "-net", network, "-interface", name); err != nil {
-			log.Debugln("[EasyTier] remove overlay route %s via %s failed: %v (%s)", network, name, err, output)
-		}
-	}, nil
+	return func() { removeDarwinRouteIfOurs(network, name) }, nil
+}
+
+// removeDarwinRouteIfOurs 只在路由仍由 name 承载时删除它。
+//
+// FORK(easytier-tun-dhcp): new-before-old 热替换期间，旧设备的清理与新设备的安装可能
+// 针对**同一个网段**（DHCP 冲突重分配只换主机地址）。旧 bridge 的 cleanup 晚于新路由
+// 安装运行；若它按网段无脑删除，就会把新设备刚装好的路由删掉 ⇒ overlay 回程进黑洞。
+// 所以清理前必须确认 owner 还是自己（这也是 shutdown 与同机另一实例接管时该有的语义）。
+func removeDarwinRouteIfOurs(network, name string) {
+	if current, held := routeInterfaceFor(network); held && current != name {
+		log.Debugln("[EasyTier] keep route %s on %s (no longer ours)", network, current)
+		return
+	}
+	if output, err := routeRunner("route", "-n", "delete", "-net", network, "-interface", name); err != nil {
+		log.Debugln("[EasyTier] remove overlay route %s via %s failed: %v (%s)", network, name, err, output)
+	}
 }
 
 // ensurePinnedRoute 把 tun-routes 的前缀真的 pin 到设备接口上，返回清理函数。
@@ -165,6 +177,10 @@ func ensurePinnedRoute(prefix netip.Prefix, address netip.Addr, metric int) (fun
 		return noop, nil
 	}
 	log.Infoln("[EasyTier] pinned route %s installed on %s", network, name)
+	if runtime.GOOS == "darwin" {
+		// 同 removeDarwinRouteIfOurs:DHCP 同子网换地址时，旧 cleanup 不得删新路由。
+		return func() { removeDarwinRouteIfOurs(network, name) }, nil
+	}
 	return func() {
 		if output, err := routeRunner(del...); err != nil {
 			log.Debugln("[EasyTier] remove pinned route %s via %s failed: %v (%s)", network, name, err, output)

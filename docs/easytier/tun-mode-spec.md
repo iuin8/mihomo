@@ -3,7 +3,10 @@
 > **现状（2026-10-03）**：本文的选项契约与验收标准仍然有效 ✓。此后新增/变化的部分：
 > ① 家侧配置需要 `prewarm: true` ✓（服务端预启动实例，见 `examples/home/gateway.example.yaml` 的 `prewarm: true`）；
 > ② 家侧镜像已发布为 `ghcr.io/iuin8/mihomo`（纯 mihomo，无入口脚本 ✓）；
-> ③ NAT 由 EasyTier 自身完成，**不再需要 iptables** ✓（实测：家侧 TUN 模式下 guest 自身 SNAT）。
+> ③ NAT 由 EasyTier 自身完成，**不再需要 iptables** ✓（实测：家侧 TUN 模式下 guest 自身 SNAT）；
+> ④ **2026-12-04：`tun: true` 不再要求静态 `ipv4`** —— 省略时 guest 用 DHCP 自动分配，
+>    host TUN 跟随 guest 实际地址并随迁移热替换（见 §3.1/§3.4；设计：
+>    `net-connect/research/easytier-tun-auto-address-design.md`）。
 
 > 状态：草案 → 实现中。本文是 SDD 产物：先定契约与验收标准，再写测试，最后写实现。
 > 分支：`fa/easytier-tun`。上游共享文件的改动必须小块 + `// FORK:` 标注。
@@ -45,7 +48,14 @@ mihomo 内嵌的 EasyTier 核（WASI）**永远强制 `no_tun = true`**（`compo
 | `tun-routes` | []CIDR | 空 | pin 进这块 TUN 的前缀列表，例如 `["10.0.0.0/24"]`。空表示不装任何路由（家侧网关场景无需路由）。 |
 | `tun-route-metric` | int | auto（Linux: `1000+overlay IPv4 末字节`） | Linux 上本实例 overlay/pinned 路由的 metric；显式正整数覆盖 auto，0/省略=auto。darwin 无 metric 语义，仅显式设置时 warn，行为保持 takeover。 |
 
-复用既有选项：`ipv4`（TUN 设备地址，**`tun: true` 时必填**）、`mtu`（设备 MTU，默认 1380）。
+复用既有选项：
+
+- `ipv4`：TUN 设备地址。**`tun: true` 时可省略** —— 省略 = guest 用 DHCP 自动分配 overlay
+  地址（`dhcp = true` 由渲染自动写入），host 在 `Start` 后读取 `ShowNodeInfo().Ipv4Addr`
+  并跟随；地址迁移时热替换 TUN（见 §3.4）。显式设置时必须是 IPv4 CIDR，构造期解析,
+  **不新增 RPC/等待**。`dhcp: true` 与静态 `ipv4` 互斥：guest 对 DHCP 管理的 family 会
+  忽略静态地址，TUN 会静默用错地址。
+- `mtu`：设备 MTU，默认 1380。
 
 ### 3.2 生成的 TOML
 
@@ -71,13 +81,21 @@ mihomo 内嵌的 EasyTier 核（WASI）**永远强制 `no_tun = true`**（`compo
 
 ### 3.4 生命周期与错误
 
-1. `instance.Start()` 成功后：解析 `ipv4` → 建 TUN → 启动两条循环。
+1. `instance.Start()` 成功后：
+   - 静态 `ipv4`：构造期已解析 → 直接建 TUN（与以前一致，无 RPC/等待）；
+   - 无静态 `ipv4`（DHCP）：先轮询 `ShowNodeInfo().Ipv4Addr`（250ms，deadline 15s；
+     纯 bootstrap 实测 ~2-3s）拿到 guest 实际前缀，再建 egress/TUN。
 2. 循环：`device.Read` → `instance.SendPacket`；`instance.ReceivePacket` → `device.Write`。
    两者都在出站 `ctx` 取消时干净退出（与包面 API 的 context 语义一致）。
-3. `ipv4` 缺失或非法：**返回明确错误**，不建设备、不 panic。
-4. TUN 创建失败（无 `root`/`CAP_NET_ADMIN`）：返回可读错误（含"需要提升权限"提示），
+3. 静态 `ipv4` 非法：**构造期返回明确错误**，不建设备、不 panic；`dhcp: true` 与静态
+   `ipv4` 同时出现也拒绝（见 §3.1）。
+4. DHCP 地址迁移（bootstrap → peer 子网、DHCP 冲突重分配）：`serve()` 每 2s 对账；
+   地址变化时 **new-before-old 热替换** TUN/egress（先建新设备+路由、发布新 egress、
+   在锁内交换、再关旧 bridge），**不重启实例**；替换失败返回原因，由既有 `loop()` 的
+   shutdown+backoff 自愈。
+5. TUN 创建失败（无 `root`/`CAP_NET_ADMIN`）：返回可读错误（含"需要提升权限"提示），
    并保证 `shutdown` 不泄漏设备/goroutine。
-5. `Close()`/`shutdown()`：取消 ctx → 等循环退出 → 关闭设备（幂等）。
+6. `Close()`/`shutdown()`：取消 ctx → 等循环退出 → 关闭设备（幂等）。
 
 ## 4. 验收标准（可执行）
 
@@ -85,11 +103,12 @@ mihomo 内嵌的 EasyTier 核（WASI）**永远强制 `no_tun = true`**（`compo
 | --- | --- | --- |
 | AC1 | `go build -tags with_gvisor ./...` 通过 | CI/本地 |
 | AC2 | `tun: false` → TOML 含 `no_tun = true`；`tun: true` → 含 `no_tun = false` | `component/easytier/toml_test.go` |
-| AC3 | `tun: true` 且 `ipv4` 缺失 → 明确错误 | `adapter/outbound/easytier_test.go` |
+| AC3 | `tun: true` + `ipv4` 缺失 → 构造成功，TOML 含 `dhcp = true` / `no_tun = false`；显式非法 ipv4、`dhcp:true`+ipv4、非法 `tun-route-metric` 仍报错 | `adapter/outbound/easytier_tun_test.go` |
 | AC4 | 包面桥接两方向 + ctx 取消干净退出（假设备 + 假实例） | 新增单测 |
 | AC5 | E2E：家侧 mihomo（`tun: true`，发布 `proxy-networks`）+ 本机 Clash → **TCP 20MB SHA-256 一致** | 实验室 |
 | AC6 | E2E：同拓扑 **UDP 40 包 0 丢包** | 实验室 |
 | AC7 | E2E：**`ping` 内网另一台机器成功**（no-TUN 做不到的 ICMP） | 实验室 |
+| AC8 | DHCP：等地址（空/错误→地址、超时、取消）+ 地址迁移热替换（root 集成，old-before-new 无泄漏） | `easytier_tun_address_test.go` + `easytier_tun_dhcp_integration_test.go`（root） |
 
 ## 5. 复用清单（不新写的部分）
 

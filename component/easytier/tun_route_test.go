@@ -88,6 +88,21 @@ func TestResolveTunRouteMetric(t *testing.T) {
 	}
 }
 
+// AC2: DHCP TUN instances validate the explicit metric at construction, when
+// the overlay prefix is still unknown.
+func TestValidateTunRouteMetric(t *testing.T) {
+	for _, valid := range []int{0, 1, 65535} {
+		if err := ValidateTunRouteMetric(valid); err != nil {
+			t.Fatalf("ValidateTunRouteMetric(%d) = %v, want nil", valid, err)
+		}
+	}
+	for _, invalid := range []int{-1, 65536} {
+		if err := ValidateTunRouteMetric(invalid); err == nil {
+			t.Fatalf("ValidateTunRouteMetric(%d) must be rejected", invalid)
+		}
+	}
+}
+
 // 契约：tun-routes 的 pin 必须**真的装**。地址还没配上时必须报错——静默成功就是"配了等于没配"，
 // 那正是 Inet4RouteAddress 那个坑（AutoRoute=false 时它在任何平台都没有消费者）。
 func TestEnsurePinnedRoute(t *testing.T) {
@@ -251,5 +266,26 @@ func TestTakeOverDarwinRouteDoesNotRestoreOnFailure(t *testing.T) {
 		!strings.Contains((*calls)[1], "delete") ||
 		!strings.Contains((*calls)[2], "-interface utun1026") {
 		t.Fatalf("期望 get→delete→add(新,失败) 即止，实际: %s", joined)
+	}
+}
+
+// FORK(easytier-tun-dhcp): DHCP 同子网换地址 ⇒ new-before-old 热替换。旧 bridge 的
+// cleanup 必须只删仍属于自己的路由；路由已被新设备接管时删除会把新路由删掉。
+func TestRemoveDarwinRouteIfOursKeepsRouteOwnedByAnotherDevice(t *testing.T) {
+	calls := recordRunner(t, "interface: utun1026\n", nil, false)
+	removeDarwinRouteIfOurs("10.144.0.0/24", "utun1025")
+	if len(*calls) != 1 || !strings.Contains((*calls)[0], "get") {
+		t.Fatalf("moved route must only be read, never deleted: %s", strings.Join(*calls, " | "))
+	}
+}
+
+func TestRemoveDarwinRouteIfOursDeletesOwnRoute(t *testing.T) {
+	calls := recordRunner(t, "interface: utun1025\n", nil, false)
+	removeDarwinRouteIfOurs("10.144.0.0/24", "utun1025")
+	if len(*calls) != 2 ||
+		!strings.Contains((*calls)[0], "get") ||
+		!strings.Contains((*calls)[1], "delete") ||
+		!strings.Contains((*calls)[1], "-interface utun1025") {
+		t.Fatalf("expected get->delete for our own route: %s", strings.Join(*calls, " | "))
 	}
 }
