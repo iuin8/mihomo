@@ -108,7 +108,7 @@ mihomo 内嵌的 EasyTier 核（WASI）**永远强制 `no_tun = true`**（`compo
 | AC5 | E2E：家侧 mihomo（`tun: true`，发布 `proxy-networks`）+ 本机 Clash → **TCP 20MB SHA-256 一致** | 实验室 |
 | AC6 | E2E：同拓扑 **UDP 40 包 0 丢包** | 实验室 |
 | AC7 | E2E：**`ping` 内网另一台机器成功**（no-TUN 做不到的 ICMP） | 实验室 |
-| AC8 | DHCP：等地址（空/错误→地址、超时、取消）+ 地址迁移热替换（root 集成，old-before-new 无泄漏） | `easytier_tun_address_test.go` + `easytier_tun_dhcp_integration_test.go`（root） |
+| AC8 | DHCP：等地址（空/错误→地址、超时、取消）+ 地址迁移热替换（root 集成，new-before-old 无泄漏） | `easytier_tun_address_test.go` + `easytier_tun_dhcp_integration_test.go`（root） |
 
 ## 5. 复用清单（不新写的部分）
 
