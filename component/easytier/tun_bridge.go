@@ -67,9 +67,6 @@ type TunDeviceOptions struct {
 
 // CreateTunDevice 创建 TUN 设备。需要 root 或 CAP_NET_ADMIN；失败时返回可读错误。
 func CreateTunDevice(options TunDeviceOptions) (packetDevice, error) {
-	// FORK(easytier-tun): 先清掉 exec 式重启继承来的陈旧 TUN fd（见 tun_stale_darwin.go）——
-	// 否则同一个 overlay 地址会被多张接口同时持有，macOS 上该地址直接变得不可用。
-	closeStaleOverlayTunFDs(options.Prefix.Addr())
 	mtu := options.MTU
 	if mtu <= 0 {
 		mtu = defaultTunMTU

@@ -42,7 +42,10 @@ import (
 	"github.com/metacubex/mihomo/tunnel"
 )
 
-var mux sync.Mutex
+var (
+	mux          sync.Mutex
+	shutdownOnce sync.Once
+)
 
 func readConfig(path string) ([]byte, error) {
 	if _, err := os.Stat(path); os.IsNotExist(err) {
@@ -530,13 +533,18 @@ func updateIPTables(cfg *config.Config) {
 }
 
 func Shutdown() {
-	// FORK(easytier-resilience): 把关停各步骤拆开打点，便于定位关停卡在哪一步
-	// （宿主超时后会 SIGKILL，此时唯一的线索就是这些日志）。
-	log.Warnln("shutdown: cleaning up listeners")
-	listener.Cleanup()
-	log.Warnln("shutdown: listeners closed")
-	tproxy.CleanupTProxyIPTables()
-	resolver.StoreFakePoolState()
+	shutdownOnce.Do(func() {
+		// FORK(easytier-resilience): 把关停各步骤拆开打点，便于定位关停卡在哪一步
+		// （宿主超时后会 SIGKILL，此时唯一的线索就是这些日志）。
+		log.Warnln("shutdown: cleaning up listeners")
+		listener.Cleanup()
+		log.Warnln("shutdown: listeners closed")
+		tproxy.CleanupTProxyIPTables()
+		resolver.StoreFakePoolState()
+		// Release outbound-owned OS resources after listeners stop and before a
+		// restart replaces the process; a failing Close is logged, never fatal.
+		tunnel.CloseProxies()
 
-	log.Warnln("Mihomo shutting down")
+		log.Warnln("Mihomo shutting down")
+	})
 }

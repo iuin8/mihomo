@@ -96,6 +96,9 @@ mihomo 内嵌的 EasyTier 核（WASI）**永远强制 `no_tun = true`**（`compo
 5. TUN 创建失败（无 `root`/`CAP_NET_ADMIN`）：返回可读错误（含"需要提升权限"提示），
    并保证 `shutdown` 不泄漏设备/goroutine。
 6. `Close()`/`shutdown()`：取消 ctx → 等循环退出 → 关闭设备（幂等）。
+7. exec 式重启（controller `POST /restart`）：`executor.Shutdown()` 先经
+   `tunnel.CloseProxies()` 关闭全部出站（含本桥）**再** `syscall.Exec`；设备在 exec 前销毁，
+   新进程不再继承旧 utun fd，也不依赖“陈旧 fd 清理”。
 
 ## 4. 验收标准（可执行）
 
@@ -109,6 +112,8 @@ mihomo 内嵌的 EasyTier 核（WASI）**永远强制 `no_tun = true`**（`compo
 | AC6 | E2E：同拓扑 **UDP 40 包 0 丢包** | 实验室 |
 | AC7 | E2E：**`ping` 内网另一台机器成功**（no-TUN 做不到的 ICMP） | 实验室 |
 | AC8 | DHCP：等地址（空/错误→地址、超时、取消）+ 地址迁移热替换（root 集成，new-before-old 无泄漏） | `easytier_tun_address_test.go` + `easytier_tun_dhcp_integration_test.go`（root） |
+| AC9 | `POST /restart` 前关闭 outbound：每次 exec 前每个 proxy 恰好 Close 一次（含 Close 报错者），exec 不被阻断 | `hub/route/restart_close_test.go` |
+| AC10 | 连续 3 次 `POST /restart` 后 `ifconfig -l` 的 utun 集合不变；日志无 `held by`/`closed stale`；overlay 地址不漂移 | 真机（root） |
 
 ## 5. 复用清单（不新写的部分）
 

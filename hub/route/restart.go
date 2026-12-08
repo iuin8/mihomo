@@ -15,6 +15,9 @@ import (
 	"github.com/metacubex/http"
 )
 
+// execRestart 是测试 seam：断言重启前 outbound 已关闭，而不真正替换测试进程。
+var execRestart = syscall.Exec
+
 func restartRouter() http.Handler {
 	r := chi.NewRouter()
 	r.Post("/", restart)
@@ -60,7 +63,7 @@ func restartExecutable(execPath string) {
 	}
 
 	log.Infoln("restarting: %q %q", execPath, os.Args[1:])
-	err = syscall.Exec(execPath, os.Args, os.Environ())
+	err = execRestart(execPath, os.Args, os.Environ())
 	if err != nil {
 		log.Fatalln("restarting: %s", err)
 	}
