@@ -83,10 +83,49 @@ func ParseWithBytes(buf []byte) (*config.Config, error) {
 	return config.Parse(buf)
 }
 
+// lastConfig is the configuration most recently applied by this process. Reloads
+// reuse its unchanged outbound objects; access is guarded by mux.
+var lastConfig *config.Config
+
 // ApplyConfig dispatch configure to all parts without ExternalController
 func ApplyConfig(cfg *config.Config, force bool) {
 	mux.Lock()
 	defer mux.Unlock()
+	applyConfig(cfg, force)
+	lastConfig = cfg
+}
+
+// ReplaceConfigFromBytes parses buf as the next configuration, reusing outbound
+// objects whose raw mapping is unchanged from the currently applied configuration,
+// then applies it. Parse errors leave the running configuration untouched.
+func ReplaceConfigFromBytes(buf []byte, force bool) error {
+	mux.Lock()
+	defer mux.Unlock()
+	return replaceConfigLocked(buf, force)
+}
+
+// ReplaceConfigFromPath is ReplaceConfigFromBytes for a configuration file.
+func ReplaceConfigFromPath(path string, force bool) error {
+	mux.Lock()
+	defer mux.Unlock()
+	buf, err := readConfig(path)
+	if err != nil {
+		return err
+	}
+	return replaceConfigLocked(buf, force)
+}
+
+func replaceConfigLocked(buf []byte, force bool) error {
+	cfg, err := config.ParseWithPrevious(buf, lastConfig)
+	if err != nil {
+		return err
+	}
+	applyConfig(cfg, force)
+	lastConfig = cfg
+	return nil
+}
+
+func applyConfig(cfg *config.Config, force bool) {
 	log.SetLevel(cfg.General.LogLevel)
 
 	tunnel.OnSuspend()

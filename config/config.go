@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"net/url"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 	_ "unsafe"
@@ -191,7 +192,10 @@ type TLS struct {
 	CustomTrustCert []string
 }
 
-// Config is mihomo config manager
+// Config is mihomo config manager.
+// RawProxies keeps the proxies: section that built Proxies, so a reload can compare
+// the incoming raw mappings and keep unchanged outbound objects (EasyTier guests,
+// TUN devices) instead of rebuilding them.
 type Config struct {
 	General       *General
 	Controller    *Controller
@@ -205,6 +209,7 @@ type Config struct {
 	SubRules      map[string][]C.Rule
 	Users         []auth.AuthUser
 	Proxies       map[string]C.Proxy
+	RawProxies    []map[string]any
 	Listeners     map[string]C.InboundListener
 	Providers     map[string]P.ProxyProvider
 	RuleProviders map[string]P.RuleProvider
@@ -473,12 +478,20 @@ type RawConfig struct {
 
 // Parse config
 func Parse(buf []byte) (*Config, error) {
+	return ParseWithPrevious(buf, nil)
+}
+
+// ParseWithPrevious parses the configuration like Parse, but reuses outbound objects
+// whose raw proxy mapping is identical to the one that produced them in previous.
+// Reuse happens before proxy groups are built, so every group and the COMPATIBLE
+// provider bind to the reused object.
+func ParseWithPrevious(buf []byte, previous *Config) (*Config, error) {
 	rawCfg, err := UnmarshalRawConfig(buf)
 	if err != nil {
 		return nil, err
 	}
 
-	return ParseRawConfig(rawCfg)
+	return parseRawConfig(rawCfg, previous)
 }
 
 func DefaultRawConfig() *RawConfig {
@@ -623,7 +636,11 @@ func UnmarshalRawConfig(buf []byte) (*RawConfig, error) {
 }
 
 func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
-	config := &Config{}
+	return parseRawConfig(rawCfg, nil)
+}
+
+func parseRawConfig(rawCfg *RawConfig, previous *Config) (*Config, error) {
+	config := &Config{RawProxies: rawCfg.Proxy}
 	log.Infoln("Start initial configuration in progress") //Segment finished in xxm
 	startTime := time.Now()
 
@@ -675,7 +692,7 @@ func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
 	}
 	config.TLS = tlsCfg
 
-	proxies, providers, err := parseProxies(rawCfg)
+	proxies, providers, err := parseProxies(rawCfg, previous)
 	if err != nil {
 		return nil, err
 	}
@@ -877,7 +894,7 @@ func parseTLS(cfg *RawConfig) (*TLS, error) {
 	}, nil
 }
 
-func parseProxies(cfg *RawConfig) (proxies map[string]C.Proxy, providersMap map[string]P.ProxyProvider, err error) {
+func parseProxies(cfg *RawConfig, previous *Config) (proxies map[string]C.Proxy, providersMap map[string]P.ProxyProvider, err error) {
 	proxies = make(map[string]C.Proxy)
 	providersMap = make(map[string]P.ProxyProvider)
 	proxiesConfig := cfg.Proxy
@@ -890,6 +907,18 @@ func parseProxies(cfg *RawConfig) (proxies map[string]C.Proxy, providersMap map[
 		hasGlobal  bool
 	)
 
+	var previousRaw map[string]map[string]any
+	var previousProxies map[string]C.Proxy
+	if previous != nil {
+		previousProxies = previous.Proxies
+		previousRaw = make(map[string]map[string]any, len(previous.RawProxies))
+		for _, raw := range previous.RawProxies {
+			if name, ok := raw["name"].(string); ok {
+				previousRaw[name] = raw
+			}
+		}
+	}
+
 	proxies["DIRECT"] = adapter.NewProxy(outbound.NewDirect())
 	proxies["REJECT"] = adapter.NewProxy(outbound.NewReject())
 	proxies["REJECT-DROP"] = adapter.NewProxy(outbound.NewRejectDrop())
@@ -899,7 +928,23 @@ func parseProxies(cfg *RawConfig) (proxies map[string]C.Proxy, providersMap map[
 	proxyList = append(proxyList, "DIRECT", "REJECT")
 
 	// parse proxy
+	reused := 0
 	for idx, mapping := range proxiesConfig {
+		if name, ok := mapping["name"].(string); ok && previousProxies != nil {
+			if raw, ok := previousRaw[name]; ok && reflect.DeepEqual(raw, mapping) {
+				if reusable := previousProxies[name]; reusable != nil {
+					if _, exist := proxies[name]; exist {
+						return nil, nil, fmt.Errorf("proxy %s is the duplicate name", name)
+					}
+					proxies[name] = reusable
+					proxyList = append(proxyList, name)
+					AllProxies = append(AllProxies, name)
+					reused++
+					continue
+				}
+			}
+		}
+
 		proxy, err := adapter.ParseProxy(mapping, adapter.WithTunnelForAPI(T.Tunnel))
 		if err != nil {
 			return nil, nil, fmt.Errorf("proxy %d: %w", idx, err)
@@ -911,6 +956,9 @@ func parseProxies(cfg *RawConfig) (proxies map[string]C.Proxy, providersMap map[
 		proxies[proxy.Name()] = proxy
 		proxyList = append(proxyList, proxy.Name())
 		AllProxies = append(AllProxies, proxy.Name())
+	}
+	if reused > 0 {
+		log.Infoln("Reused %d unchanged outbound proxies from the previous configuration", reused)
 	}
 
 	// keep the original order of ProxyGroups in config file

@@ -9,7 +9,6 @@ import (
 	"github.com/metacubex/mihomo/component/process"
 	"github.com/metacubex/mihomo/component/resolver"
 	"github.com/metacubex/mihomo/component/updater"
-	"github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/hub/executor"
 	"github.com/metacubex/mihomo/listener"
@@ -414,12 +413,9 @@ func updateConfigs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	force := r.URL.Query().Get("force") == "true"
-	var cfg *config.Config
-	var err error
 
 	if req.Payload != "" {
-		cfg, err = executor.ParseWithBytes([]byte(req.Payload))
-		if err != nil {
+		if err := executor.ReplaceConfigFromBytes([]byte(req.Payload), force); err != nil {
 			render.Status(r, http.StatusBadRequest)
 			render.JSON(w, r, newError(err.Error()))
 			return
@@ -441,15 +437,13 @@ func updateConfigs(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		cfg, err = executor.ParseWithPath(req.Path)
-		if err != nil {
+		if err := executor.ReplaceConfigFromPath(req.Path, force); err != nil {
 			render.Status(r, http.StatusBadRequest)
 			render.JSON(w, r, newError(err.Error()))
 			return
 		}
 	}
 
-	executor.ApplyConfig(cfg, force)
 	render.NoContent(w, r)
 }
 
