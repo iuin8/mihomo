@@ -452,7 +452,25 @@ func (e *EasyTier) init() error {
 		e.mu.Unlock()
 		log.Infoln("[EasyTier](%s) tun mode enabled on %s", e.Name(), tunPrefix)
 	}
+	// FORK(easytier-tun): upstream drains otherwise-unused host packets (#3400).
+	// With tun:true the fork's TUN bridge already consumes ReceivePacket (see
+	// component/easytier/tun_bridge.go), so a second drainer would race it for the
+	// same packets and starve the device; drain only when no bridge exists.
+	if !e.option.Tun {
+		go e.drainHostPackets(instance)
+	}
 	return nil
+}
+
+// The outbound uses the core's netstack, not a host TUN device. Drain unused
+// raw IP packets so the bounded host packet queue cannot stall the data plane.
+// ReceivePacket unblocks when the instance closes or the adapter is canceled.
+func (e *EasyTier) drainHostPackets(instance *corehost.Instance) {
+	for {
+		if _, err := instance.ReceivePacket(e.ctx); err != nil {
+			return
+		}
+	}
 }
 
 func (e *EasyTier) currentInstance() (*corehost.Instance, error) {
