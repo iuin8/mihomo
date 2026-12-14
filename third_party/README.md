@@ -32,7 +32,7 @@ macOS 上这会致命：
 
 | 文件 | 说明 |
 | --- | --- |
-| `easytier-go/` | `github.com/easytier/easytier/easytier-go` 的副本，只在下面列出的补丁涉及的文件上与上游不同（`testdata/` 为省体积已删，只影响该依赖自身的测试） |
+| `easytier-go/` | `github.com/easytier/easytier/easytier-go` 的副本，只在下面列出的补丁涉及的文件上与上游不同。`testdata/` 为省体积已删 ⇒ 该依赖自身的 `internal/hostabi` 6 个 conformance 用例（缺 `wasi_socket_guest.wasm`）在 vendored 树里**必然失败**，旧 pin 同样，属既有；补回 testdata 后除下方 Known issue 外其余包全过。 |
 | `easytier-go-interpreter.patch` | 解释器运行时（`internal/engine/compile.go` 的 `newRuntime`），见上一节 |
 | `easytier-go-patch-config.patch` | 公开 `Instance.PatchConfig`（`internal/host/rpc.go`），让宿主能在实例起来后对账创建期 TOML 里生效不了的字段（见 `component/easytier/proxy_network.go`） |
 | `easytier-go-artifact/` | 用 pin 的 EasyTier 源码重编的 guest wasm + `proto/*.proto` 快照 + `SHA256SUMS`（commit/sha/schema）；上游内嵌 artifact 的 provenance 指向旧提交（本次是 `4696140`，落后 HEAD），fork 必须固定自己的 commit/sha/schema。 |
@@ -42,7 +42,7 @@ macOS 上这会致命：
 mihomo 日志），唯一剩余的 hunk 是一个自身 `t.Skip` 的 `tests/host_route_learning_test.go` —— vendored 模块是独立 Go module，
 mihomo 根 `go test ./...` 不跑它，上游也不跑，等于永不执行的死测试，所以不再携带。
 「经中心节点学路由」仍无覆盖：mihomo 自己的两实例集成用例在 `component/easytier/direct_overlay_integration_test.go`，
-而它里的 hub 不是中继节点（见该文件尾注）。
+而它里的 hub 不是中继节点（见该文件头注）。
 
 ## ⚠ 改 `easytier-go/` 的**唯一**正确方式
 
@@ -104,3 +104,27 @@ schema `0dc10b68eb69f21459fe15c75b2303dd23cc312126667a7f6ec94c2c514c9a93`。
 `easytier-proto/proto/peer_rpc.proto`（`PeerConnNoiseMsg1Pb.client_static_pubkey = 7`）没重生成绑定。
 Guest wasm 已带新 schema，Go 宿主侧不使用该消息（只用 peer_rpc 的枚举与 `GetIpListResponse`），
 所以按上游模块原样保留；若将来宿主需要该字段，必须重生成绑定并纳入 artifact。
+
+## Known issue：解释器下 post-Close drain 偶发 stall（2026-12-14 记录）
+
+vendored 模块的 `tests/host_dataplane_test.go::TestTCPCloseWithBlockedWrite` 在 **f16ab65b + 解释器**组合下偶发失败：
+客户端 `Close()` 本身正常返回，但服务端把已接收字节排空后要等对端 EOF；偶发超过测试的 10s 截止，
+报 `server read after Close = i/o timeout, want EOF`（失败耗时集中在 10.6–10.7s）。插桩读数：排空到
+`n=210290–250098 / 262142` 字节时卡住。
+
+对照读数（review-go 复核，2026-12-14）：
+
+- docker `golang:1.27` arm64 **解释器 f16**：13/100 失败（2/10、0/10、1/20、3/10 `--cpus=2`、0/10 `--cpus=1`、7/40）；
+- 同容器 **JIT**：上游 artifact 50/50 通过、fork artifact 40/40 通过；
+- 旧 pin `a5793eb8` + 解释器：20/20 通过；
+- **macOS 全量 `tests` 包 7 次中 2 次复现**（其中一次 `n=241390`）；定向 10/10、`GOMAXPROCS=1` 10/10 通过
+  ⇒ 早先"macOS 无复现 / 容器 CPU 限制"的归因不成立，指向 `f16ab65b` 与解释器的组合。
+
+影响评估：`Instance.Close()` 返回成功，失败点只是"Close 后对端读 EOF"偶发超过测试截止；mihomo 生产关闭路径
+（watcher 先停 → Close → 释放 TUN/出口）不依赖该测试截止，且 TUN 模式数据面走原生路径，所以**不阻塞本次合并**。
+
+后续动作：
+
+1. 向 EasyTier 上游报该组合下的 post-Close FIN/drain 时序问题（附上面读数）；
+2. 若后续版本仍高频复现，评估在 vendored 测试侧放宽该用例 deadline，或只在 Linux 用 JIT、仅 darwin 强制解释器
+   （后者会改变 CI 覆盖面，需单独评估）。

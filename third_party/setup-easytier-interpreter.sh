@@ -146,7 +146,8 @@ schema="$(grep -oE 'SchemaSHA256   = "[0-9a-f]{64}"' "$build/proto/provenance.go
 grep -aq 'ring_core_' "$build/internal/artifact/easytier_core.wasm" && \
   fail "artifact 含 ring 导入（WASI 宿主无法提供）"
 for symbol in easytier_data_plane_tcp_connect_submit easytier_data_plane_tcp_accept_submit \
-              easytier_data_plane_tcp_shutdown_write_submit easytier_data_plane_udp_bind_submit; do
+              easytier_data_plane_tcp_shutdown_write_submit easytier_data_plane_udp_bind_submit \
+              easytier_validate_environment_update; do
   grep -aq "$symbol" "$build/internal/artifact/easytier_core.wasm" || \
     fail "artifact 缺少关键 ABI：$symbol"
 done
