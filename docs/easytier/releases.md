@@ -4,6 +4,35 @@
 > 家侧与出口用同一镜像；升级见 `ops-sop.md`。
 > 下文命令中的部署目录/容器名写的是本机示例，换机器时按实际替换。
 
+## v1.19.35-fa.1214（2026-12-14）
+
+构建：tag `v1.19.35-fa.1214` → run `49245341259`（全部 jobs success，12 个资产）；
+`Prerelease-Alpha` 同步：workflow_dispatch run `49244899291`（version 输入
+`v1.19.35-fa.1214`，同时刷新 version.txt 与资产）。
+
+本版包含：
+
+- 上游 `v1.19.35` 合并（merge `e963788c`）；#3400 `drainHostPackets` 与 fork TUN bridge
+  的裁决：仅 `!Tun` 时启动 drain，`Tun` 由 TUN bridge 独占 ReceivePacket。
+- easytier-go pin `a5793eb8 → f16ab65b`（含 #2932 版本化 host env 更新）；wasm 重建
+  sha256 `5cd70820ed7b88d9dd7e22895b307be889b8d6f84586f133d2500c2208cf6a7c`、schema
+  `0dc10b68eb69f21459fe15c75b2303dd23cc312126667a7f6ec94c2c514c9a93`、commit
+  `f16ab65b325728aaa216937b005c1fa520317346`；provenance 改由 setup 脚本按 SHA256SUMS
+  确定性写入（删除 provenance.patch）。
+- 解释器补丁迁至 `internal/engine/compile.go`（唯一创建点，无 compilation cache）；
+  删除永不执行的 vendored route-learning Skip 测试，缺口写进 `third_party/README.md`。
+- 新增 `TestUpdateEnvironmentAfterCloseIsRejected` 固定「先停 watcher 再关实例」契约。
+
+产物核验（2026-12-14）：tag release 12 个资产（darwin-arm64 / linux-amd64-v3 / linux-arm64 /
+windows-amd64 / android + 各包）；`mihomo-darwin-arm64-v1.19.35-fa.1214.gz` 解压后
+`-v` = `Mihomo Meta v1.19.35-fa.1214 darwin arm64`；`Prerelease-Alpha/version.txt` =
+`v1.19.35-fa.1214`，该通道 darwin 资产 `-v` 一致。
+
+已知问题：f16ab65b + 解释器下 `tests/host_dataplane_test.go` 的 post-Close drain 偶发
+stall（现象/对照读数/影响见 `third_party/README.md` Known issue）；真机验收尚未做。
+发布时 fork Actions 曾被 GitHub 临时停用，恢复后重推 tag 才触发构建（详见见
+`third_party/README.md` 与工作区 checklist 2026-12-14 记录）。
+
 ## v1.19.32-fa.1030（内核 `1.10.0-fa.1030`，2026-10-27）
 
 构建：run `40477853855`（repo `iuin8/mihomo`，ref `fa/trunk`，head `1896ea57`）。
