@@ -11,6 +11,13 @@
 // 两个实例都监听 tcp://0.0.0.0:<port>，并各自把宿主 LAN IPv4 放进 EnvironmentSnapshot；
 // 断言：① B 的 ShowNodeInfo().IpList.InterfaceIpv4S 含该 IP；② A 看到 B 的 interface_ipv4s
 // 后建立直连（ListPeer.DirectlyConnectedConns 非空）。
+//
+// ⚠️ 覆盖缺口（2026-12-14 记）：「两个 spoke 只连 hub、靠从 hub 学到的路由互通」这条生产路径
+// 仍没有测试盯住。这里和 host_dataplane 用例的 peer 都是直连，不需要学路由；而同进程内嵌实例
+// 当 hub 时并不转发（InstanceConfigBuilder 没有中继开关，TOML 里也没有 relay_network_whitelist），
+// 想让它忠实只有两条路：① 找到让内嵌实例开中继的配置；② hub 换原生 easytier-core（跨进程）。
+// 旧的在 vendored 模块 tests/ 里加 Skip 用例的做法已删除：那个 module 不会被 mihomo 的 go test 执行，
+// Skip 用例等于永久死代码（详见 third_party/README.md）。
 package easytier
 
 import (
