@@ -1,14 +1,52 @@
-diff --git a/internal/engine/host.go b/internal/engine/host.go
-index db2c769..a81519c 100644
---- a/internal/engine/host.go
-+++ b/internal/engine/host.go
-@@ -68,7 +68,8 @@ func NewHost(ctx context.Context, options Options) (_ *Host, err error) {
- 	}
+--- a/internal/engine/compile.go
++++ b/internal/engine/compile.go
+@@ -9,42 +9,26 @@
+ 	"github.com/metacubex/wazero"
+ )
  
- 	lifetime, cancel := context.WithCancel(contextutil.WithoutCancel(ctx))
--	runtime := wazero.NewRuntime(lifetime)
-+	// FORK: 解释器运行时——避免 wazero JIT 生成的可执行页被 macOS 代码签名策略判非法
-+	runtime := wazero.NewRuntimeWithConfig(lifetime, wazero.NewRuntimeConfigInterpreter())
- 	var module api.Module
- 	var hostReactor *reactor.Reactor
- 	defer func() {
+-// Every Host runs the same embedded core. Compiling it takes a couple of
+-// seconds of CPU, briefly allocates ~100MB, and maps ~30MB of machine code.
+-// Hosts in one process share a compilation cache so the core is compiled
+-// once. The first compiled module stays open for the life of the process,
+-// which keeps the cache entry available to Hosts created after it closes.
+-var coreCompilation struct {
+-	sync.Mutex
+-	cache  wazero.CompilationCache
+-	pinned bool
+-}
++// Every Host compiles the same embedded core. FORK: the fork runs the
++// interpreter engine, whose compilation only decodes and validates the module
++// (no machine code is generated), so there is no compilation cache to share.
++// The lock still serializes compilation: decoding the core is memory hungry.
++var coreCompilation sync.Mutex
+ 
+ func newRuntime(ctx context.Context) wazero.Runtime {
+-	coreCompilation.Lock()
+-	if coreCompilation.cache == nil {
+-		coreCompilation.cache = wazero.NewCompilationCache()
+-	}
+-	cache := coreCompilation.cache
+-	coreCompilation.Unlock()
+-	return wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfig().WithCompilationCache(cache))
++	// FORK: 解释器运行时——避免 wazero JIT 生成的可执行页被 macOS 代码签名策略判非法。
++	return wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfigInterpreter())
+ }
+ 
+ // compileCore returns the core compiled in runtime and a function that drops
+ // this Host's reference to it once the module has been instantiated.
+ func compileCore(ctx context.Context, runtime wazero.Runtime) (wazero.CompiledModule, func(), error) {
+-	// Hold the lock across compilation so concurrent Hosts wait for the first
+-	// compile and then reuse its result.
+ 	coreCompilation.Lock()
+ 	defer coreCompilation.Unlock()
+ 	compiled, err := runtime.CompileModule(ctx, artifact.Core())
+ 	if err != nil {
+ 		return nil, nil, err
+ 	}
+-	if !coreCompilation.pinned {
+-		coreCompilation.pinned = true
+-		return compiled, func() {}, nil
+-	}
+ 	return compiled, func() {
+ 		_ = compiled.Close(contextutil.WithoutCancel(ctx))
+ 	}, nil
