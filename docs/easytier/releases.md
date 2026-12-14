@@ -30,7 +30,7 @@ windows-amd64 / android + 各包）；`mihomo-darwin-arm64-v1.19.35-fa.1214.gz` 
 
 已知问题：f16ab65b + 解释器下 `tests/host_dataplane_test.go` 的 post-Close drain 偶发
 stall（现象/对照读数/影响见 `third_party/README.md` Known issue）；真机验收尚未做。
-发布时 fork Actions 曾被 GitHub 临时停用，恢复后重推 tag 才触发构建（详见见
+发布时 fork Actions 曾被 GitHub 临时停用，恢复后重推 tag 才触发构建（详见
 `third_party/README.md` 与工作区 checklist 2026-12-14 记录）。
 
 ## v1.19.32-fa.1030（内核 `1.10.0-fa.1030`，2026-10-27）
